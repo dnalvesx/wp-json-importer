@@ -4,10 +4,13 @@ declare(strict_types=1);
 namespace Ftd\ImportadorObras\Importer;
 
 use Ftd\ImportadorObras\Common\Sanitizer;
+use Ftd\ImportadorObras\Contracts\ImporterInterface;
+use Ftd\ImportadorObras\Contracts\LoggerInterface;
 
-class DynamicImporter
+class DynamicImporter implements ImporterInterface
 {
     private ?FieldTypeResolver $resolver = null;
+    private ?LoggerInterface $logger = null;
 
     /**
      * Optionally inject a FieldTypeResolver for type-aware imports.
@@ -15,6 +18,14 @@ class DynamicImporter
     public function setResolver(FieldTypeResolver $resolver): void
     {
         $this->resolver = $resolver;
+    }
+
+    /**
+     * Inject a structured logger.
+     */
+    public function setLogger(LoggerInterface $logger): void
+    {
+        $this->logger = $logger;
     }
 
     /**
@@ -29,6 +40,9 @@ class DynamicImporter
         $upsertValue      = $jsonKeyForUpsert ? ($rowData[$jsonKeyForUpsert] ?? '') : '';
 
         if (empty($upsertValue)) {
+            $this->log('warning', 'Linha ignorada: valor de upsert vazio', [
+                'upsert_key' => $upsertKey,
+            ]);
             return 0;
         }
 
@@ -52,16 +66,29 @@ class DynamicImporter
         }
 
         $postId = $this->findExistingPost($cpt, $upsertKey, $upsertValue);
+        $isUpdate = $postId > 0;
 
-        if ($postId > 0) {
+        if ($isUpdate) {
             $postData['ID'] = $postId;
-            wp_update_post($postData);
+            $result = wp_update_post($postData, true);
         } else {
-            $postId = wp_insert_post($postData);
+            $result = wp_insert_post($postData, true);
         }
 
-        if (is_wp_error($postId) || $postId === 0) {
+        if (is_wp_error($result)) {
+            $this->log('error', 'Falha ao salvar post', [
+                'upsert_value' => $upsertValue,
+                'wp_error'     => $result->get_error_message(),
+            ]);
             return 0;
+        }
+
+        $postId = (int) $result;
+
+        // Store external_id as post meta for reliable future upserts
+        if ($upsertKey !== 'post_title') {
+            update_post_meta($postId, '_ftd_external_id', sanitize_text_field((string)$upsertValue));
+            update_post_meta($postId, '_ftd_upsert_key', sanitize_text_field($upsertKey));
         }
 
         // Handle featured image (post thumbnail)
@@ -71,6 +98,11 @@ class DynamicImporter
                 $attachmentId = Sanitizer::sideloadImage($imageUrl, $postId);
                 if ($attachmentId > 0) {
                     set_post_thumbnail($postId, $attachmentId);
+                } else {
+                    $this->log('warning', 'Imagem destacada não pôde ser importada', [
+                        'post_id'   => $postId,
+                        'image_url' => $imageUrl,
+                    ]);
                 }
             }
         }
@@ -120,6 +152,14 @@ class DynamicImporter
 
         clean_post_cache($postId);
 
+        $action = $isUpdate ? 'atualizado' : 'criado';
+        $this->log('info', "Post {$action}", [
+            'post_id'      => $postId,
+            'post_title'   => $postData['post_title'] ?? '',
+            'upsert_key'   => $upsertKey,
+            'upsert_value' => $upsertValue,
+        ]);
+
         return $postId;
     }
 
@@ -135,17 +175,31 @@ class DynamicImporter
                 'title'          => (string) $upsertValue,
                 'posts_per_page' => 1,
                 'fields'         => 'ids',
+                'no_found_rows'  => true,
             ]);
             return !empty($query->posts) ? $query->posts[0] : 0;
         }
 
+        // Try _ftd_external_id first (our canonical idempotency key)
         $query = new \WP_Query([
             'post_type'      => $cpt,
             'post_status'    => 'any',
-            'meta_key'       => $upsertKey,
-            'meta_value'     => $upsertValue,
             'posts_per_page' => 1,
-            'fields'         => 'ids'
+            'fields'         => 'ids',
+            'no_found_rows'  => true,
+            'meta_query'     => [
+                'relation' => 'OR',
+                [
+                    'key'     => '_ftd_external_id',
+                    'value'   => (string) $upsertValue,
+                    'compare' => '=',
+                ],
+                [
+                    'key'     => $upsertKey,
+                    'value'   => $upsertValue,
+                    'compare' => '=',
+                ],
+            ],
         ]);
 
         return !empty($query->posts) ? $query->posts[0] : 0;
@@ -167,5 +221,22 @@ class DynamicImporter
         }
 
         return is_string($rawValue) ? sanitize_text_field($rawValue) : $rawValue;
+    }
+
+    /**
+     * Log a message if a logger is available.
+     */
+    private function log(string $level, string $message, array $context = []): void
+    {
+        if ($this->logger === null) {
+            return;
+        }
+
+        match ($level) {
+            'info'    => $this->logger->info($message, $context),
+            'warning' => $this->logger->warning($message, $context),
+            'error'   => $this->logger->error($message, $context),
+            default   => $this->logger->info($message, $context),
+        };
     }
 }

@@ -3,10 +3,11 @@ declare(strict_types=1);
 
 namespace Ftd\ImportadorObras\Importer;
 
+use Ftd\ImportadorObras\Contracts\ParserInterface;
 use RuntimeException;
 use Generator;
 
-class JsonParser
+class JsonParser implements ParserInterface
 {
     /**
      * Lê um arquivo JSON inteiro. 

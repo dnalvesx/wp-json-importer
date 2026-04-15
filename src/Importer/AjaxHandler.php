@@ -3,12 +3,20 @@ declare(strict_types=1);
 
 namespace Ftd\ImportadorObras\Importer;
 
+use Ftd\ImportadorObras\Common\ImportLogger;
+use Ftd\ImportadorObras\Queue\ImportJob;
+use Ftd\ImportadorObras\Queue\ImportQueue;
+use Ftd\ImportadorObras\Queue\QueueWorker;
+
 class AjaxHandler
 {
     public function registerHooks(): void
     {
         add_action('wp_ajax_ftd_prepare_mapping', [$this, 'handlePrepareMapping']);
         add_action('wp_ajax_ftd_execute_import', [$this, 'handleExecuteImport']);
+        add_action('wp_ajax_ftd_check_import_status', [$this, 'handleCheckStatus']);
+        add_action('wp_ajax_ftd_retry_import', [$this, 'handleRetryImport']);
+        add_action('wp_ajax_ftd_get_import_history', [$this, 'handleGetHistory']);
     }
 
     public function handlePrepareMapping(): void
@@ -52,6 +60,7 @@ class AjaxHandler
         $tempFile = wp_tempnam('ftd_import_');
         file_put_contents($tempFile, $fileContent);
         set_transient('ftd_current_import_file', $tempFile, HOUR_IN_SECONDS);
+        set_transient('ftd_current_import_row_count', count($jsonData), HOUR_IN_SECONDS);
 
         // Build WordPress field list with type information
         $wpFields = [
@@ -99,11 +108,16 @@ class AjaxHandler
         }
 
         wp_send_json_success([
-            'json_keys' => $jsonKeys,
-            'wp_fields' => $wpFields
+            'json_keys'  => $jsonKeys,
+            'wp_fields'  => $wpFields,
+            'row_count'  => count($jsonData),
         ]);
     }
 
+    /**
+     * Handles import execution by enqueueing a background job
+     * instead of processing synchronously.
+     */
     public function handleExecuteImport(): void
     {
         check_ajax_referer('ftd_upload_json', 'nonce');
@@ -121,68 +135,161 @@ class AjaxHandler
         $mapping    = json_decode($mappingStr, true);
         $upsertKey  = sanitize_text_field($_POST['upsert_key'] ?? 'post_title');
         $targetCpt  = sanitize_text_field($_POST['target_cpt'] ?? 'obra');
+        $chunkSize  = (int) ($_POST['chunk_size'] ?? 50);
+        $chunkSize  = max(10, min(200, $chunkSize)); // clamp 10-200
 
         if (empty($mapping) || !is_array($mapping)) {
             wp_send_json_error('Nenhum campo foi mapeado para importação.');
         }
 
-        $fileContent = file_get_contents($tempFile);
-        $jsonData    = json_decode($fileContent, true);
-
-        if (!is_array($jsonData)) {
-            wp_send_json_error('Falha ao ler os dados do JSON.');
+        $totalRows = (int) get_transient('ftd_current_import_row_count');
+        if ($totalRows === 0) {
+            // Fallback: count from file
+            $content = file_get_contents($tempFile);
+            $data = json_decode($content, true);
+            $totalRows = is_array($data) ? count($data) : 0;
         }
 
-        // Build the FieldTypeResolver from the live ACF schema
-        $resolver = new FieldTypeResolver();
-        $resolver->loadFromAcf($targetCpt);
+        // Create a logger for this job
+        $logger = new ImportLogger();
+        $logger->info('Importação enfileirada', [
+            'cpt'         => $targetCpt,
+            'upsert_key'  => $upsertKey,
+            'total_rows'  => $totalRows,
+            'chunk_size'  => $chunkSize,
+            'mapped_fields' => count($mapping),
+        ]);
 
-        // Allowlist valid mapping keys to prevent arbitrary post-meta writes
-        $nativeFields  = ['post_title', 'post_content', 'post_excerpt', 'featured_image'];
-        $taxFields     = array_map(static fn($t) => 'tax_' . $t, get_object_taxonomies($targetCpt));
-        $allowedFields = array_merge($nativeFields, $taxFields, $resolver->getFieldNames());
-        $mapping       = array_intersect_key($mapping, array_flip($allowedFields));
+        // Create and enqueue the job
+        $job = new ImportJob([
+            'file_path'  => $tempFile,
+            'mapping'    => $mapping,
+            'cpt'        => $targetCpt,
+            'upsert_key' => $upsertKey,
+            'total_rows' => $totalRows,
+            'chunk_size' => $chunkSize,
+            'log_job_id' => $logger->getJobId(),
+        ]);
 
-        if (empty($mapping)) {
-            wp_send_json_error('Nenhum campo válido foi mapeado para importação.');
-        }
+        $queue = new ImportQueue();
+        $queue->enqueue($job);
 
-        $importer = new DynamicImporter();
-        $importer->setResolver($resolver);
-
-        $processedCount = 0;
-        $errors = [];
-
-        wp_suspend_cache_addition(true);
-
-        foreach ($jsonData as $index => $row) {
-            if (!is_array($row)) continue;
-
-            try {
-                $postId = $importer->importRow($row, $mapping, $targetCpt, $upsertKey);
-                if ($postId > 0) {
-                    $processedCount++;
-                }
-            } catch (\Throwable $e) {
-                $errors[] = sprintf('Linha %d: %s', $index + 1, $e->getMessage());
-                if (count($errors) >= 10) {
-                    break; // Limit error collection
-                }
-            }
-        }
-
-        wp_suspend_cache_addition(false);
-
-        if (file_exists($tempFile)) {
-            unlink($tempFile);
-        }
+        // Clean up transients
         delete_transient('ftd_current_import_file');
+        delete_transient('ftd_current_import_row_count');
 
-        $response = ['processed' => $processedCount];
-        if (!empty($errors)) {
-            $response['errors'] = $errors;
+        // Schedule immediate background processing
+        QueueWorker::scheduleProcessing();
+
+        wp_send_json_success([
+            'job_id'     => $job->id,
+            'total_rows' => $totalRows,
+            'message'    => 'Importação enfileirada com sucesso. Processamento em segundo plano iniciado.',
+        ]);
+    }
+
+    /**
+     * Poll endpoint for checking import job status.
+     */
+    public function handleCheckStatus(): void
+    {
+        check_ajax_referer('ftd_upload_json', 'nonce');
+
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error('Permissão negada.');
         }
+
+        $jobId = sanitize_text_field($_POST['job_id'] ?? '');
+        if (empty($jobId)) {
+            wp_send_json_error('ID do job não informado.');
+        }
+
+        $queue = new ImportQueue();
+        $job = $queue->getJob($jobId);
+
+        if ($job === null) {
+            wp_send_json_error('Job não encontrado.');
+        }
+
+        $response = [
+            'job_id'         => $job->id,
+            'status'         => $job->status,
+            'total_rows'     => $job->totalRows,
+            'processed_rows' => $job->processedRows,
+            'created_count'  => $job->createdCount,
+            'updated_count'  => $job->updatedCount,
+            'error_count'    => $job->errorCount,
+            'progress'       => $job->getProgressPercent(),
+            'recent_errors'  => $job->recentErrors,
+            'is_finished'    => $job->isFinished(),
+            'created_at'     => $job->createdAt,
+            'updated_at'     => $job->updatedAt,
+        ];
 
         wp_send_json_success($response);
+    }
+
+    /**
+     * Retry a failed import job.
+     */
+    public function handleRetryImport(): void
+    {
+        check_ajax_referer('ftd_upload_json', 'nonce');
+
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error('Permissão negada.');
+        }
+
+        $jobId = sanitize_text_field($_POST['job_id'] ?? '');
+        if (empty($jobId)) {
+            wp_send_json_error('ID do job não informado.');
+        }
+
+        $queue = new ImportQueue();
+        $job = $queue->retryJob($jobId);
+
+        if ($job === null) {
+            wp_send_json_error('Job não encontrado.');
+        }
+
+        QueueWorker::scheduleProcessing();
+
+        wp_send_json_success([
+            'job_id'  => $job->id,
+            'message' => 'Importação reagendada para reprocessamento.',
+        ]);
+    }
+
+    /**
+     * Return recent import history.
+     */
+    public function handleGetHistory(): void
+    {
+        check_ajax_referer('ftd_upload_json', 'nonce');
+
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error('Permissão negada.');
+        }
+
+        $queue = new ImportQueue();
+        $jobs = $queue->getHistory(20);
+
+        $history = array_map(function (ImportJob $job) {
+            return [
+                'job_id'         => $job->id,
+                'status'         => $job->status,
+                'cpt'            => $job->cpt,
+                'total_rows'     => $job->totalRows,
+                'processed_rows' => $job->processedRows,
+                'created_count'  => $job->createdCount,
+                'updated_count'  => $job->updatedCount,
+                'error_count'    => $job->errorCount,
+                'progress'       => $job->getProgressPercent(),
+                'created_at'     => $job->createdAt,
+                'updated_at'     => $job->updatedAt,
+            ];
+        }, $jobs);
+
+        wp_send_json_success(['history' => $history]);
     }
 }

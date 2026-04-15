@@ -3,10 +3,11 @@ declare(strict_types=1);
 
 namespace Ftd\ImportadorObras\Importer;
 
+use Ftd\ImportadorObras\Contracts\ParserInterface;
 use RuntimeException;
 use Generator;
 
-class CsvParser
+class CsvParser implements ParserInterface
 {
     public function getRows(string $filePath): Generator
     {

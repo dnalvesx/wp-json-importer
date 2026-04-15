@@ -1,60 +1,10 @@
 <?php
 if (!defined('ABSPATH')) exit;
 
-// Busca CPTs públicos
 $post_types = get_post_types(['public' => true], 'objects');
 ?>
 <div class="wrap">
     <h1>Importador Dinâmico JSON</h1>
-    
-    <style>
-        .ftd-card {
-            background: #fff;
-            padding: 20px;
-            border: 1px solid #ccd0d4;
-            box-shadow: 0 1px 1px rgba(0,0,0,.04);
-            max-width: 900px;
-            margin-top: 20px;
-        }
-        .ftd-type-badge {
-            display: inline-block;
-            font-size: 10px;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            padding: 2px 6px;
-            border-radius: 3px;
-            margin-left: 4px;
-            vertical-align: middle;
-        }
-        .ftd-type-text       { background: #e8f0fe; color: #1a73e8; }
-        .ftd-type-number     { background: #fce8e6; color: #d93025; }
-        .ftd-type-url        { background: #e6f4ea; color: #137333; }
-        .ftd-type-wysiwyg    { background: #fef7e0; color: #b06000; }
-        .ftd-type-taxonomy,
-        .ftd-type-acfe_taxonomy_terms { background: #f3e8fd; color: #7627bb; }
-        .ftd-type-image      { background: #fce4ec; color: #c2185b; }
-        .ftd-type-gallery     { background: #fce4ec; color: #c2185b; }
-        .ftd-type-relationship { background: #e0f2f1; color: #00695c; }
-        .ftd-type-tab        { background: #f5f5f5; color: #999; }
-
-        #ftd-result-box {
-            display: none;
-            margin-top: 20px;
-            padding: 15px;
-            border-radius: 4px;
-        }
-        #ftd-result-box.success {
-            background: #e6f4ea;
-            border: 1px solid #34a853;
-            color: #137333;
-        }
-        #ftd-result-box.error {
-            background: #fce8e6;
-            border: 1px solid #ea4335;
-            color: #d93025;
-        }
-    </style>
 
     <div class="ftd-card">
         <h3>Passo 1: Configuração Inicial</h3>
@@ -81,6 +31,8 @@ $post_types = get_post_types(['public' => true], 'objects');
                 <button type="submit" class="button button-primary" id="btn-carregar">Carregar Campos e Mapear</button>
                 <span class="spinner" id="ftd-spinner" style="float:none; margin-top:0;"></span>
             </p>
+
+            <p id="ftd-row-count" style="display:none; margin-top:10px; font-weight:600; color:#1a73e8;"></p>
         </form>
     </div>
 
@@ -109,233 +61,66 @@ $post_types = get_post_types(['public' => true], 'objects');
                 <br><small>Qual campo o sistema deve usar para saber se atualiza um post existente ou cria um novo?</small>
             </p>
 
+            <div class="ftd-chunk-config">
+                <label for="chunk_size"><strong>Tamanho do lote (chunk):</strong>
+                    <input type="number" id="chunk_size" name="chunk_size" value="50" min="10" max="200">
+                </label>
+                <br><small>Quantidade de linhas processadas por ciclo. Valores menores são mais seguros em servidores limitados.</small>
+            </div>
+
             <p style="margin-top:25px;">
                 <button type="submit" class="button button-primary button-hero" id="btn-processar">Processar Importação</button>
             </p>
         </form>
 
+        <!-- Progress tracker -->
+        <div id="ftd-progress-container" class="ftd-progress-container">
+            <h4>Progresso da Importação</h4>
+            <div class="ftd-progress-bar-wrap">
+                <div class="ftd-progress-bar" id="ftd-progress-bar" style="width: 0%;"></div>
+                <div class="ftd-progress-text" id="ftd-progress-text">0%</div>
+            </div>
+            <div class="ftd-progress-stats">
+                <div class="ftd-stat">
+                    <span class="ftd-stat-value created" id="ftd-stat-created">0</span>
+                    <span class="ftd-stat-label">Criados</span>
+                </div>
+                <div class="ftd-stat">
+                    <span class="ftd-stat-value updated" id="ftd-stat-updated">0</span>
+                    <span class="ftd-stat-label">Atualizados</span>
+                </div>
+                <div class="ftd-stat">
+                    <span class="ftd-stat-value errors" id="ftd-stat-errors">0</span>
+                    <span class="ftd-stat-label">Erros</span>
+                </div>
+            </div>
+
+            <!-- Error details -->
+            <div style="display:none;">
+                <h4>Erros Recentes</h4>
+                <ul class="ftd-error-list" id="ftd-error-list"></ul>
+            </div>
+        </div>
+
         <div id="ftd-result-box"></div>
     </div>
+
+    <!-- Import history -->
+    <div id="ftd-history-container" class="ftd-card" style="display:none;">
+        <h3>Histórico de Importações</h3>
+        <table class="wp-list-table widefat fixed striped ftd-history-table">
+            <thead>
+                <tr>
+                    <th>CPT</th>
+                    <th>Status</th>
+                    <th>Progresso</th>
+                    <th>Resultado</th>
+                    <th>Data</th>
+                    <th>Ações</th>
+                </tr>
+            </thead>
+            <tbody id="ftd-history-tbody">
+            </tbody>
+        </table>
+    </div>
 </div>
-
-<script>
-document.addEventListener('DOMContentLoaded', function() {
-    const setupForm = document.getElementById('ftd-import-setup');
-    const executeForm = document.getElementById('ftd-execute-import');
-    const mappingContainer = document.getElementById('ftd-mapping-container');
-    const tableBody = document.getElementById('ftd-mapping-table-body');
-    const upsertSelect = document.getElementById('upsert_key');
-    const spinner = document.getElementById('ftd-spinner');
-    const btnCarregar = document.getElementById('btn-carregar');
-    const btnProcessar = document.getElementById('btn-processar');
-    const resultBox = document.getElementById('ftd-result-box');
-
-    let selectedCpt = '';
-
-    /**
-     * Safely set text inside a DOM element, preventing XSS.
-     */
-    function safeText(str) {
-        return document.createTextNode(String(str));
-    }
-
-    /**
-     * Returns a CSS class for the field type badge.
-     */
-    function getTypeBadgeClass(type) {
-        const map = {
-            text: 'ftd-type-text',
-            number: 'ftd-type-number',
-            url: 'ftd-type-url',
-            wysiwyg: 'ftd-type-wysiwyg',
-            taxonomy: 'ftd-type-taxonomy',
-            acfe_taxonomy_terms: 'ftd-type-acfe_taxonomy_terms',
-            image: 'ftd-type-image',
-            gallery: 'ftd-type-gallery',
-            relationship: 'ftd-type-relationship',
-            tab: 'ftd-type-tab',
-        };
-        return map[type] || 'ftd-type-text';
-    }
-
-    /**
-     * Returns a human-readable label for the field type.
-     */
-    function getTypeLabel(type) {
-        const map = {
-            text: 'texto',
-            number: 'número',
-            url: 'url',
-            wysiwyg: 'editor',
-            taxonomy: 'taxonomia',
-            acfe_taxonomy_terms: 'termos',
-            image: 'imagem',
-            gallery: 'galeria',
-            relationship: 'relação',
-        };
-        return map[type] || type;
-    }
-
-    function showResult(message, isSuccess) {
-        resultBox.textContent = message;
-        resultBox.className = isSuccess ? 'success' : 'error';
-        resultBox.style.display = 'block';
-    }
-
-    // --- PASSO 1: Upload e Preparação do Mapeamento ---
-    setupForm.addEventListener('submit', async function(e) {
-        e.preventDefault();
-        
-        selectedCpt = document.getElementById('target_cpt').value;
-
-        btnCarregar.disabled = true;
-        spinner.classList.add('is-active');
-        mappingContainer.style.display = 'none';
-        tableBody.innerHTML = '';
-        upsertSelect.innerHTML = '';
-        resultBox.style.display = 'none';
-
-        const formData = new FormData(this);
-        formData.append('action', 'ftd_prepare_mapping');
-
-        try {
-            const response = await fetch(ajaxurl, {
-                method: 'POST',
-                body: formData
-            });
-            const result = await response.json();
-
-            if (!result.success) {
-                alert('Erro: ' + result.data);
-                return;
-            }
-
-            const wpFields = result.data.wp_fields;
-            const jsonKeys = result.data.json_keys;
-
-            wpFields.forEach(field => {
-                const tr = document.createElement('tr');
-                
-                const tdLabel = document.createElement('td');
-                const badgeClass = getTypeBadgeClass(field.type || 'text');
-                const typeLabel = getTypeLabel(field.type || 'text');
-
-                const strong = document.createElement('strong');
-                strong.appendChild(safeText(field.label));
-                tdLabel.appendChild(strong);
-                tdLabel.appendChild(safeText(' '));
-
-                const badge = document.createElement('span');
-                badge.className = 'ftd-type-badge ' + badgeClass;
-                badge.appendChild(safeText(typeLabel));
-                tdLabel.appendChild(badge);
-
-                tdLabel.appendChild(document.createElement('br'));
-
-                const small = document.createElement('small');
-                small.style.color = '#666';
-                small.appendChild(safeText('[' + field.group + '] '));
-                const code = document.createElement('code');
-                code.appendChild(safeText(field.key));
-                small.appendChild(code);
-                tdLabel.appendChild(small);
-                tr.appendChild(tdLabel);
-
-                const tdSelect = document.createElement('td');
-                const select = document.createElement('select');
-                select.name = `mapping[${field.key}]`;
-                select.style.width = '100%';
-                
-                select.add(new Option('-- Não importar --', ''));
-
-                jsonKeys.forEach(jsonKey => {
-                    const option = new Option(jsonKey, jsonKey);
-                    if (field.key === jsonKey) {
-                        option.selected = true;
-                    }
-                    select.add(option);
-                });
-                
-                tdSelect.appendChild(select);
-                tr.appendChild(tdSelect);
-                tableBody.appendChild(tr);
-
-                upsertSelect.add(new Option(field.label, field.key));
-            });
-
-            mappingContainer.style.display = 'block';
-            mappingContainer.scrollIntoView({ behavior: 'smooth' });
-
-        } catch (error) {
-            alert('Falha na comunicação com o servidor ao preparar o mapeamento.');
-            console.error(error);
-        } finally {
-            btnCarregar.disabled = false;
-            spinner.classList.remove('is-active');
-        }
-    });
-
-    // --- PASSO 2: Execução da Importação ---
-    executeForm.addEventListener('submit', async function(e) {
-        e.preventDefault();
-        
-        const originalText = btnProcessar.innerText;
-        btnProcessar.disabled = true;
-        btnProcessar.innerText = 'Importando... Aguarde.';
-        resultBox.style.display = 'none';
-
-        const mappingData = {};
-        const selects = this.querySelectorAll('select[name^="mapping["]');
-        
-        selects.forEach(select => {
-            if (select.value !== '') { 
-                const wpKey = select.name.match(/\[(.*?)\]/)[1];
-                mappingData[wpKey] = select.value;
-            }
-        });
-
-        const formData = new FormData();
-        formData.append('action', 'ftd_execute_import');
-        formData.append('nonce', document.getElementById('ftd_nonce').value);
-        formData.append('upsert_key', document.getElementById('upsert_key').value);
-        formData.append('target_cpt', selectedCpt);
-        formData.append('mapping', JSON.stringify(mappingData));
-
-        try {
-            const response = await fetch(ajaxurl, {
-                method: 'POST',
-                body: formData
-            });
-
-            if (!response.ok && response.status === 500) {
-                showResult('❌ Erro interno no servidor (500). Verifique o log de erros do PHP.', false);
-                return;
-            }
-
-            const result = await response.json();
-
-            if (result.success) {
-                let msg = `✅ Sucesso! ${result.data.processed} obras foram processadas e salvas no banco.`;
-
-                if (result.data.errors && result.data.errors.length > 0) {
-                    msg += `\n\n⚠️ ${result.data.errors.length} erro(s) encontrado(s):\n`;
-                    result.data.errors.forEach(err => { msg += `• ${err}\n`; });
-                }
-
-                showResult(msg, true);
-            } else {
-                const errMsg = typeof result.data === 'string'
-                    ? result.data
-                    : (result.data?.message ?? JSON.stringify(result.data));
-                showResult('❌ Erro na importação: ' + errMsg, false);
-            }
-        } catch (error) {
-            showResult('❌ Falha crítica ao executar a importação. Verifique o console.', false);
-            console.error(error);
-        } finally {
-            btnProcessar.disabled = false;
-            btnProcessar.innerText = originalText;
-        }
-    });
-});
-</script>

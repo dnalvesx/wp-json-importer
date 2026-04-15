@@ -1,0 +1,161 @@
+/* FTD Importador Admin Styles — v3.0 */
+.ftd-card {
+    background: #fff;
+    padding: 20px;
+    border: 1px solid #ccd0d4;
+    box-shadow: 0 1px 1px rgba(0,0,0,.04);
+    max-width: 900px;
+    margin-top: 20px;
+}
+
+/* Type badges */
+.ftd-type-badge {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    padding: 2px 6px;
+    border-radius: 3px;
+    margin-left: 4px;
+    vertical-align: middle;
+}
+.ftd-type-text       { background: #e8f0fe; color: #1a73e8; }
+.ftd-type-number     { background: #fce8e6; color: #d93025; }
+.ftd-type-url        { background: #e6f4ea; color: #137333; }
+.ftd-type-wysiwyg    { background: #fef7e0; color: #b06000; }
+.ftd-type-taxonomy,
+.ftd-type-acfe_taxonomy_terms { background: #f3e8fd; color: #7627bb; }
+.ftd-type-image      { background: #fce4ec; color: #c2185b; }
+.ftd-type-gallery    { background: #fce4ec; color: #c2185b; }
+.ftd-type-relationship { background: #e0f2f1; color: #00695c; }
+.ftd-type-tab        { background: #f5f5f5; color: #999; }
+
+/* Result box */
+#ftd-result-box {
+    display: none;
+    margin-top: 20px;
+    padding: 15px;
+    border-radius: 4px;
+    white-space: pre-wrap;
+}
+#ftd-result-box.success {
+    background: #e6f4ea;
+    border: 1px solid #34a853;
+    color: #137333;
+}
+#ftd-result-box.error {
+    background: #fce8e6;
+    border: 1px solid #ea4335;
+    color: #d93025;
+}
+#ftd-result-box.info {
+    background: #e8f0fe;
+    border: 1px solid #4285f4;
+    color: #1a73e8;
+}
+
+/* Progress bar */
+.ftd-progress-container {
+    display: none;
+    margin-top: 20px;
+}
+.ftd-progress-bar-wrap {
+    width: 100%;
+    background: #e0e0e0;
+    border-radius: 4px;
+    overflow: hidden;
+    height: 24px;
+    position: relative;
+}
+.ftd-progress-bar {
+    height: 100%;
+    background: linear-gradient(90deg, #1a73e8, #34a853);
+    border-radius: 4px;
+    transition: width 0.5s ease-in-out;
+    min-width: 0;
+}
+.ftd-progress-text {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 600;
+    color: #333;
+}
+.ftd-progress-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 10px;
+    margin-top: 12px;
+}
+.ftd-stat {
+    text-align: center;
+    padding: 8px;
+    background: #f8f9fa;
+    border-radius: 4px;
+}
+.ftd-stat-value {
+    font-size: 20px;
+    font-weight: 700;
+    display: block;
+}
+.ftd-stat-label {
+    font-size: 11px;
+    color: #666;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+.ftd-stat-value.created { color: #137333; }
+.ftd-stat-value.updated { color: #1a73e8; }
+.ftd-stat-value.errors  { color: #d93025; }
+
+/* History table */
+.ftd-history-table {
+    margin-top: 20px;
+}
+.ftd-status-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 3px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+}
+.ftd-status-pending    { background: #fef7e0; color: #b06000; }
+.ftd-status-processing { background: #e8f0fe; color: #1a73e8; }
+.ftd-status-completed  { background: #e6f4ea; color: #137333; }
+.ftd-status-failed     { background: #fce8e6; color: #d93025; }
+
+/* Error list */
+.ftd-error-list {
+    margin-top: 12px;
+    max-height: 200px;
+    overflow-y: auto;
+    font-size: 12px;
+}
+.ftd-error-list li {
+    padding: 4px 0;
+    border-bottom: 1px solid #eee;
+    color: #d93025;
+}
+
+/* Chunk size input */
+.ftd-chunk-config {
+    margin-top: 12px;
+    padding: 10px;
+    background: #f8f9fa;
+    border-radius: 4px;
+}
+.ftd-chunk-config label {
+    font-size: 13px;
+}
+.ftd-chunk-config input[type="number"] {
+    width: 80px;
+    margin-left: 8px;
+}

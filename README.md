@@ -1,13 +1,13 @@
 # FTD Importador Dinâmico
 
-WordPress plugin for visual JSON import with dynamic field mapping to Custom Post Types (CPTs) and ACF fields.
+WordPress plugin for visual JSON import with dynamic field mapping to Custom Post Types (CPTs) and ACF fields. Enterprise-ready with async queue processing, structured logging, and real-time progress tracking.
 
 ## Requirements
 
 | Dependency | Version |
 |---|---|
 | WordPress | 6.0+ |
-| PHP | 7.4+ |
+| PHP | 8.0+ (`match`, `mixed`, named args) |
 | Advanced Custom Fields | Optional (required for ACF field support) |
 
 ## Installation
@@ -32,9 +32,10 @@ The plugin reads the JSON keys and all fields registered for the CPT (native WP 
 
 1. For each **WordPress field** (destination), choose the matching **JSON key** (source)
 2. Select the **Upsert key** — the field used to decide whether to create a new post or update an existing one
-3. Click **Processar Importação**
+3. Set the **chunk size** (10–200, default 50) — smaller values are safer on limited hosting
+4. Click **Processar Importação**
 
-The plugin creates or updates posts and reports how many were processed along with any per-row errors.
+The import is enqueued as a background job. A progress bar shows real-time status with created/updated/error counts. Import history is displayed below with retry buttons for failed jobs.
 
 ## JSON format
 
@@ -45,6 +46,7 @@ The file must be a JSON array of objects. Each object represents one post.
   {
     "post_title": "Book title",
     "post_content": "Full description…",
+    "codigo_ftd": "F0123",
     "isbn": "9788532245267",
     "imagem_da_capa": "https://example.com/cover.jpg",
     "tax_tema": "Amizade, Fantasia",
@@ -84,29 +86,35 @@ The plugin auto-detects the registered ACF field type and formats the value acco
 
 ```
 ftd-importador-obras/
-├── ftd-importador-obras.php   Plugin entry point, bootstraps autoloader
-├── Makefile                   Distribution helpers (make zip)
+├── ftd-importador-obras.php       Entry point (v3.0.0)
 ├── src/
-│   ├── Autoloader.php         PSR-4 style class autoloader
+│   ├── Autoloader.php             PSR-4 style class autoloader
+│   ├── Contracts/
+│   │   ├── LoggerInterface.php    Structured logger contract
+│   │   ├── ParserInterface.php    File parser contract
+│   │   └── ImporterInterface.php  Row-level importer contract
 │   ├── Admin/
-│   │   ├── AdminPage.php      Registers WP admin menu page
+│   │   ├── AdminPage.php          Registers WP admin menu page
+│   │   ├── assets/
+│   │   │   ├── admin-style.css    Admin styles
+│   │   │   └── admin-import.js    Import flow + progress polling
 │   │   └── views/
-│   │       └── main-page.php  Admin UI + JavaScript (two-step import flow)
+│   │       └── main-page.php      Admin UI template
 │   ├── Common/
-│   │   └── Sanitizer.php      Shared sanitization utilities
-│   └── Importer/
-│       ├── AjaxHandler.php    AJAX endpoints: prepare mapping + execute import
-│       ├── DynamicImporter.php Per-row import logic (CPT-agnostic)
-│       ├── FieldTypeResolver.php ACF schema loader, maps types to correct values
-│       ├── ObraImporter.php   Legacy fixed importer for the `obra` CPT
-│       ├── BatchProcessor.php Legacy batch CSV importer
-│       ├── CsvParser.php      Memory-efficient CSV row generator
-│       └── JsonParser.php     JSON file row generator
-└── tests/
-    ├── TestSanitizer.php
-    ├── TestCsvParser.php
-    ├── sample-import.json     Sample with real FTD field structure
-    └── sample-import-claude.json
+│   │   ├── Sanitizer.php          Shared sanitization utilities
+│   │   └── ImportLogger.php       JSON-lines structured logger
+│   ├── Importer/
+│   │   ├── AjaxHandler.php        AJAX endpoints (5 actions)
+│   │   ├── DynamicImporter.php    Per-row import logic (CPT-agnostic)
+│   │   ├── FieldTypeResolver.php  ACF schema loader + type resolvers
+│   │   ├── CsvParser.php          Memory-efficient CSV row generator
+│   │   └── JsonParser.php         JSON file row generator
+│   └── Queue/
+│       ├── ImportJob.php           Job value object
+│       ├── ImportQueue.php         Option-based job queue
+│       └── QueueWorker.php         WP-Cron background worker
+├── tests/
+└── Makefile
 ```
 
 ### AJAX endpoints
@@ -114,9 +122,32 @@ ftd-importador-obras/
 | Action | Handler | Description |
 |---|---|---|
 | `ftd_prepare_mapping` | `AjaxHandler::handlePrepareMapping` | Receives file + CPT, returns JSON keys and WP fields |
-| `ftd_execute_import` | `AjaxHandler::handleExecuteImport` | Receives mapping + upsert key, processes all rows |
+| `ftd_execute_import` | `AjaxHandler::handleExecuteImport` | Enqueues background import job |
+| `ftd_check_import_status` | `AjaxHandler::handleCheckStatus` | Returns job progress for polling |
+| `ftd_retry_import` | `AjaxHandler::handleRetryImport` | Resets and reschedules a failed job |
+| `ftd_get_import_history` | `AjaxHandler::handleGetHistory` | Returns recent import history |
 
-Both endpoints require the `manage_options` capability and a valid nonce (`ftd_upload_json`).
+All endpoints require `manage_options` capability and a valid nonce (`ftd_upload_json`).
+
+## Async Processing
+
+Imports run as background jobs via WP-Cron:
+
+- **Chunked processing** — configurable chunk size (default 50 rows per cycle)
+- **Time guard** — each chunk stops after 25 seconds to avoid PHP timeouts
+- **Memory guard** — stops at 85% of `WP_MEMORY_LIMIT` to prevent OOM
+- **Auto-reschedule** — remaining rows are automatically processed in the next cron run
+- **Retry support** — failed jobs can be retried from the admin UI
+
+## Idempotency
+
+When using a meta field (e.g. `codigo_ftd`) as the upsert key, the plugin stores the value in `_ftd_external_id` post meta. This provides a reliable canonical key for deduplication regardless of the original field name.
+
+## Logging
+
+Each import job writes structured JSON-lines logs to `wp-content/uploads/ftd-logs/`. The log directory is protected with `.htaccess`.
+
+Each log entry contains: timestamp, level (info/warning/error), message, and context data (row index, post ID, field name, etc.).
 
 ## Security
 

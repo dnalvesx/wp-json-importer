@@ -29,7 +29,29 @@ class AdminPage
         if ($hook !== 'toplevel_page_ftd-importador') {
             return;
         }
-        // Futuro: Enfileiramento de JS para o AJAX
+
+        $assetsDir = plugin_dir_url(dirname(__DIR__)) . 'src/Admin/assets/';
+        $version   = '3.0.0';
+
+        wp_enqueue_style(
+            'ftd-admin-style',
+            $assetsDir . 'admin-style.css',
+            [],
+            $version
+        );
+
+        wp_enqueue_script(
+            'ftd-admin-import',
+            $assetsDir . 'admin-import.js',
+            [],
+            $version,
+            true
+        );
+
+        wp_localize_script('ftd-admin-import', 'ftdImporter', [
+            'ajaxUrl' => admin_url('admin-ajax.php'),
+            'nonce'   => wp_create_nonce('ftd_upload_json'),
+        ]);
     }
 
     public function renderPage(): void
