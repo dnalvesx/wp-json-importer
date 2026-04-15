@@ -125,16 +125,25 @@ class QueueWorker
         $allowedFields = array_merge($nativeFields, $taxFields, $resolver->getFieldNames());
         $mapping       = array_intersect_key($job->mapping, array_flip($allowedFields));
 
-        wp_suspend_cache_addition(true);
+        $startTime   = microtime(true);
+        $memoryLimit = $this->getMemoryLimitBytes();
+        $offset      = $job->processedRows;
+        $chunkEnd    = min($offset + $job->chunkSize, count($jsonData));
+        $processed   = 0;
+        $created     = 0;
+        $updated     = 0;
+        $errors      = 0;
 
-        $startTime     = microtime(true);
-        $memoryLimit   = $this->getMemoryLimitBytes();
-        $offset        = $job->processedRows;
-        $chunkEnd      = min($offset + $job->chunkSize, count($jsonData));
-        $processed     = 0;
-        $created       = 0;
-        $updated       = 0;
-        $errors        = 0;
+        // Batch pre-load upsert IDs for the whole chunk — eliminates N+1 queries
+        $chunkRows     = array_slice($jsonData, $offset, $chunkEnd - $offset);
+        $jsonUpsertKey = $mapping[$job->upsertKey] ?? null;
+        $upsertValues  = $jsonUpsertKey
+            ? array_filter(array_column($chunkRows, $jsonUpsertKey))
+            : [];
+        $importer->preloadUpsertCache(array_values($upsertValues), $job->cpt, $job->upsertKey);
+
+        wp_suspend_cache_addition(true);
+        wp_defer_term_counting(true);
 
         for ($i = $offset; $i < $chunkEnd; $i++) {
             // Time guard
@@ -161,15 +170,14 @@ class QueueWorker
             }
 
             try {
-                $existingId = $this->findExistingPostForRow($row, $mapping, $job->cpt, $job->upsertKey);
                 $postId = $importer->importRow($row, $mapping, $job->cpt, $job->upsertKey);
 
                 if ($postId > 0) {
-                    if ($existingId > 0) {
-                        $updated++;
-                    } else {
-                        $created++;
-                    }
+                    match ($importer->getLastOperationType()) {
+                        'created' => $created++,
+                        'updated' => $updated++,
+                        default   => null,
+                    };
                 }
             } catch (\Throwable $e) {
                 $errors++;
@@ -186,6 +194,7 @@ class QueueWorker
             $processed++;
         }
 
+        wp_defer_term_counting(false);
         wp_suspend_cache_addition(false);
 
         // Update job counters
@@ -226,54 +235,6 @@ class QueueWorker
             $job->status = ImportJob::STATUS_PENDING;
             $this->queue->saveJob($job);
         }
-    }
-
-    /**
-     * Quick check if this row would be an update (for counting purposes).
-     */
-    private function findExistingPostForRow(array $row, array $mapping, string $cpt, string $upsertKey): int
-    {
-        $jsonKey     = $mapping[$upsertKey] ?? null;
-        $upsertValue = $jsonKey ? ($row[$jsonKey] ?? '') : '';
-
-        if (empty($upsertValue)) {
-            return 0;
-        }
-
-        if ($upsertKey === 'post_title') {
-            $query = new \WP_Query([
-                'post_type'      => $cpt,
-                'post_status'    => 'any',
-                'title'          => (string) $upsertValue,
-                'posts_per_page' => 1,
-                'fields'         => 'ids',
-                'no_found_rows'  => true,
-            ]);
-            return !empty($query->posts) ? $query->posts[0] : 0;
-        }
-
-        $query = new \WP_Query([
-            'post_type'      => $cpt,
-            'post_status'    => 'any',
-            'posts_per_page' => 1,
-            'fields'         => 'ids',
-            'no_found_rows'  => true,
-            'meta_query'     => [
-                'relation' => 'OR',
-                [
-                    'key'     => '_ftd_external_id',
-                    'value'   => (string) $upsertValue,
-                    'compare' => '=',
-                ],
-                [
-                    'key'     => $upsertKey,
-                    'value'   => $upsertValue,
-                    'compare' => '=',
-                ],
-            ],
-        ]);
-
-        return !empty($query->posts) ? $query->posts[0] : 0;
     }
 
     /**

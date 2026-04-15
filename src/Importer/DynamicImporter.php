@@ -10,7 +10,70 @@ use Ftd\ImportadorObras\Contracts\LoggerInterface;
 class DynamicImporter implements ImporterInterface
 {
     private ?FieldTypeResolver $resolver = null;
-    private ?LoggerInterface $logger = null;
+    private ?LoggerInterface $logger    = null;
+
+    /** @var array<string, int> upsert_value => post_id pre-loaded before a chunk */
+    private array $upsertCache = [];
+
+    /** 'created'|'updated'|'skipped' — set after each importRow() call */
+    private string $lastOperationType = 'skipped';
+
+    /**
+     * Pre-load existing post IDs for a whole chunk in a single query,
+     * eliminating the per-row N+1 lookup during import.
+     *
+     * @param string[] $upsertValues Values to look up (e.g. ISBNs, titles)
+     */
+    public function preloadUpsertCache(array $upsertValues, string $cpt, string $upsertKey): void
+    {
+        $this->upsertCache = [];
+
+        if (empty($upsertValues)) {
+            return;
+        }
+
+        global $wpdb;
+        $upsertValues = array_values(array_unique(array_filter(array_map('strval', $upsertValues))));
+        $placeholders = implode(',', array_fill(0, count($upsertValues), '%s'));
+
+        if ($upsertKey === 'post_title') {
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            $rows = $wpdb->get_results($wpdb->prepare(
+                "SELECT ID, post_title
+                   FROM {$wpdb->posts}
+                  WHERE post_type = %s
+                    AND post_status != 'trash'
+                    AND post_title IN ($placeholders)",
+                array_merge([$cpt], $upsertValues)
+            ));
+            foreach ($rows as $row) {
+                $this->upsertCache[$row->post_title] = (int) $row->ID;
+            }
+        } else {
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            $rows = $wpdb->get_results($wpdb->prepare(
+                "SELECT p.ID, pm.meta_value
+                   FROM {$wpdb->posts} p
+             INNER JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id
+                  WHERE p.post_type = %s
+                    AND p.post_status != 'trash'
+                    AND pm.meta_key IN ('_ftd_external_id', %s)
+                    AND pm.meta_value IN ($placeholders)",
+                array_merge([$cpt, $upsertKey], $upsertValues)
+            ));
+            foreach ($rows as $row) {
+                $this->upsertCache[$row->meta_value] = (int) $row->ID;
+            }
+        }
+    }
+
+    /**
+     * Whether the last importRow() call created a new post, updated one, or skipped.
+     */
+    public function getLastOperationType(): string
+    {
+        return $this->lastOperationType;
+    }
 
     /**
      * Optionally inject a FieldTypeResolver for type-aware imports.
@@ -40,6 +103,7 @@ class DynamicImporter implements ImporterInterface
         $upsertValue      = $jsonKeyForUpsert ? ($rowData[$jsonKeyForUpsert] ?? '') : '';
 
         if (empty($upsertValue)) {
+            $this->lastOperationType = 'skipped';
             $this->log('warning', 'Linha ignorada: valor de upsert vazio', [
                 'upsert_key' => $upsertKey,
             ]);
@@ -76,6 +140,7 @@ class DynamicImporter implements ImporterInterface
         }
 
         if (is_wp_error($result)) {
+            $this->lastOperationType = 'skipped';
             $this->log('error', 'Falha ao salvar post', [
                 'upsert_value' => $upsertValue,
                 'wp_error'     => $result->get_error_message(),
@@ -84,6 +149,9 @@ class DynamicImporter implements ImporterInterface
         }
 
         $postId = (int) $result;
+        $this->lastOperationType = $isUpdate ? 'updated' : 'created';
+        // Keep cache warm for subsequent duplicate rows in the same chunk
+        $this->upsertCache[(string) $upsertValue] = $postId;
 
         // Store external_id as post meta for reliable future upserts
         if ($upsertKey !== 'post_title') {
@@ -165,9 +233,16 @@ class DynamicImporter implements ImporterInterface
 
     /**
      * Find an existing post by upsert key/value.
+     * Checks the pre-loaded cache first to avoid per-row DB queries.
      */
     private function findExistingPost(string $cpt, string $upsertKey, mixed $upsertValue): int
     {
+        // Fast path: check pre-loaded batch cache
+        $cacheKey = (string) $upsertValue;
+        if (isset($this->upsertCache[$cacheKey])) {
+            return $this->upsertCache[$cacheKey];
+        }
+
         if ($upsertKey === 'post_title') {
             $query = new \WP_Query([
                 'post_type'      => $cpt,
