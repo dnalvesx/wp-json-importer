@@ -61,6 +61,7 @@ class FieldTypeResolver
 
     /**
      * Return all registered field names.
+     * Used by AjaxHandler to build the mapping allowlist.
      *
      * @return array<string>
      */
@@ -305,7 +306,9 @@ class FieldTypeResolver
     }
 
     /**
-     * Resolve relationship fields. Accepts comma-separated post IDs or titles.
+     * Resolve relationship fields.
+     * Accepts an array or comma-separated list of codigo_ftd values.
+     * Always resolves to WordPress post IDs via WP_Query on the codigo_ftd meta key.
      */
     private function resolveRelationship(mixed $value): array
     {
@@ -317,10 +320,24 @@ class FieldTypeResolver
             if ($item === '') {
                 continue;
             }
-            if (is_numeric($item)) {
-                $ids[] = (int) $item;
+
+            $query = new \WP_Query([
+                'post_type'      => 'obra',
+                'post_status'    => 'any',
+                'posts_per_page' => 1,
+                'fields'         => 'ids',
+                'meta_query'     => [
+                    [
+                        'key'     => 'codigo_ftd',
+                        'value'   => $item,
+                        'compare' => '=',
+                    ],
+                ],
+            ]);
+
+            if (!empty($query->posts)) {
+                $ids[] = (int) $query->posts[0];
             }
-            // Could also resolve by title if needed in the future
         }
 
         return $ids;
