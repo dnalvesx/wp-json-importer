@@ -1,4 +1,4 @@
-# FTD Importador Dinâmico
+# WP JSON Importer
 
 WordPress plugin for visual JSON import with dynamic field mapping to Custom Post Types (CPTs) and ACF fields. Production-ready with async queue processing, atomic locking, structured logging, streaming JSON parser, and per-user rate limiting.
 
@@ -12,15 +12,15 @@ WordPress plugin for visual JSON import with dynamic field mapping to Custom Pos
 
 ## Installation
 
-1. Clone or copy the `ftd-importador-obras/` folder into `wp-content/plugins/`
+1. Clone or copy the `wp-json-importer/` folder into `wp-content/plugins/`
 2. Activate the plugin in **WordPress Admin → Plugins**
-3. The menu item **Importador FTD** will appear in the sidebar
+3. The menu item **WP JSON Importer** will appear in the sidebar
 
-The first import will create `wp-content/private/ftd-logs/` to store logs outside the public uploads tree. If `wp-content/` is not writable, logs fall back to `wp-content/uploads/ftd-logs/` with hardened directory protection.
+The first import will create `wp-content/private/wpji-logs/` to store logs outside the public uploads tree. If `wp-content/` is not writable, logs fall back to `wp-content/uploads/wpji-logs/` with hardened directory protection.
 
 ## Usage
 
-The import runs in two steps inside **Importador FTD**.
+The import runs in two steps inside **WP JSON Importer**.
 
 ### Step 1 — Upload and map
 
@@ -98,8 +98,8 @@ The plugin auto-detects the registered ACF field type and formats the value acco
 ## Architecture
 
 ```
-ftd-importador-obras/
-├── ftd-importador-obras.php       Entry point (v3.1.0)
+wp-json-importer/
+├── wp-json-importer.php       Entry point (v3.1.0)
 ├── uninstall.php                  Cleanup hook (options, transients, cron, logs)
 ├── phpunit.xml                    PHPUnit config
 ├── src/
@@ -138,16 +138,16 @@ ftd-importador-obras/
 
 ### AJAX endpoints
 
-All endpoints require the `manage_options` capability, a valid nonce (`ftd_upload_json` action, `nonce` field), and pass through a per-user rate limiter.
+All endpoints require the `manage_options` capability, a valid nonce (`wpji_upload_json` action, `nonce` field), and pass through a per-user rate limiter.
 
 | Action | Handler | Rate limit (per user/min) |
 |---|---|---|
-| `ftd_prepare_mapping` | `AjaxHandler::handlePrepareMapping` | 10 |
-| `ftd_execute_import` | `AjaxHandler::handleExecuteImport` | 120 |
-| `ftd_process_chunk` | `AjaxHandler::handleProcessChunk` | 600 |
-| `ftd_check_import_status` | `AjaxHandler::handleCheckStatus` | 120 |
-| `ftd_retry_import` | `AjaxHandler::handleRetryImport` | 120 |
-| `ftd_get_import_history` | `AjaxHandler::handleGetHistory` | 120 |
+| `wpji_prepare_mapping` | `AjaxHandler::handlePrepareMapping` | 10 |
+| `wpji_execute_import` | `AjaxHandler::handleExecuteImport` | 120 |
+| `wpji_process_chunk` | `AjaxHandler::handleProcessChunk` | 600 |
+| `wpji_check_import_status` | `AjaxHandler::handleCheckStatus` | 120 |
+| `wpji_retry_import` | `AjaxHandler::handleRetryImport` | 120 |
+| `wpji_get_import_history` | `AjaxHandler::handleGetHistory` | 120 |
 
 ## Async Processing
 
@@ -167,7 +167,7 @@ When using a meta field (e.g. `codigo_ftd`) as the upsert key, the plugin stores
 
 ## Logging
 
-Each import job writes structured JSON-lines logs. The plugin prefers `wp-content/private/ftd-logs/` (outside the public uploads URL) and falls back to `wp-content/uploads/ftd-logs/` if `wp-content/` is not writable.
+Each import job writes structured JSON-lines logs. The plugin prefers `wp-content/private/wpji-logs/` (outside the public uploads URL) and falls back to `wp-content/uploads/wpji-logs/` if `wp-content/` is not writable.
 
 The log directory is hardened with:
 - `chmod 0700` on creation
@@ -188,7 +188,7 @@ Each log entry contains: timestamp (UTC ISO-8601), level (info/warning/error), m
 - **SSRF protection** — image URLs are resolved to IP before sideloading; private/reserved ranges, `localhost`, and non-HTTP(S) schemes are blocked
 - **Field name allowlist** — mapping keys are validated against the live ACF schema and registered taxonomies; arbitrary post-meta keys are rejected
 - **XSS-safe admin UI** — field labels and keys are inserted via `textContent`/`createElement`, never `innerHTML`
-- **Logs outside web root** — primary log directory is `wp-content/private/ftd-logs/`, not URL-routable in default server configurations
+- **Logs outside web root** — primary log directory is `wp-content/private/wpji-logs/`, not URL-routable in default server configurations
 
 ## Testing
 
@@ -217,12 +217,12 @@ The test suite lives in `tests/Unit/` and covers:
 
 Deleting the plugin via **WordPress Admin → Plugins → Delete** runs `uninstall.php`, which removes:
 
-- All job options (`ftd_import_job_*`, `ftd_import_job_index`)
+- All job options (`wpji_import_job_*`, `wpji_import_job_index`)
 - All plugin transients (per-user uploads, job locks, rate-limit counters)
 - Network transients (multisite-aware)
-- Scheduled cron events (`ftd_process_import_queue`)
-- Log directories (`wp-content/private/ftd-logs/` and the uploads fallback)
-- Stranded temp files (`sys_get_temp_dir()/ftd_import_*`)
+- Scheduled cron events (`wpji_process_queue`)
+- Log directories (`wp-content/private/wpji-logs/` and the uploads fallback)
+- Stranded temp files (`sys_get_temp_dir()/wpji_import_*`)
 
 The recursive directory removal is safety-scoped to `WP_CONTENT_DIR` and refuses to follow symlinks.
 
@@ -232,7 +232,7 @@ The recursive directory removal is safety-scoped to `WP_CONTENT_DIR` and refuses
 make zip
 ```
 
-Creates `../ftd-importador-obras.zip`, ready to upload via **WordPress Admin → Plugins → Add New → Upload Plugin**. The archive excludes `.git/`, `tests/`, `tools/`, and `.DS_Store`.
+Creates `../wp-json-importer.zip`, ready to upload via **WordPress Admin → Plugins → Add New → Upload Plugin**. The archive excludes `.git/`, `tests/`, `tools/`, and `.DS_Store`.
 
 ## Changelog
 

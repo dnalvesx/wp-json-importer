@@ -3,7 +3,7 @@ const path = require('path');
 
 // --- SETUP WP JSON Importer ---
 // DATA: 15/04/2026
-// PROJETO: Importador visual JSON com mapeamento dinâmico de CPTs e ACF.
+// PROJETO: WP JSON Importer
 
 const PLUGIN_SLUG = 'wp-json-importer';
 const ROOT_DIR = path.resolve(PLUGIN_SLUG);
@@ -15,7 +15,7 @@ const files = {
   'wp-json-importer.php': `<?php
 /**
  * Plugin Name: WP JSON Importer
- * Description: Importador visual JSON com mapeamento dinâmico de CPTs e ACF.
+ * Description: Visual JSON importer with dynamic field mapping for CPTs and ACF.
  * Version: 3.0.0
  * Author: Engineering Team
  */
@@ -154,7 +154,7 @@ class QueueWorker {
   // 7. README.md
   'README.md': `# WP JSON Importer
 
-Importador visual de arquivos JSON com mapeamento dinâmico de Custom Post Types (CPTs) e Advanced Custom Fields (ACF).
+WP JSON Importer — visual JSON importer with dynamic field mapping for CPTs and ACF.
 
 ## Instalação
 1. Clone o repositório.

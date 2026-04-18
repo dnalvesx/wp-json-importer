@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: WP JSON Importer
- * Description: Importador visual JSON com mapeamento dinâmico de CPTs e ACF.
+ * Description: Visual JSON importer with dynamic field mapping for CPTs and ACF.
  * Version: 3.5.1
  * Author: Engineering Team
  */

@@ -1,11 +1,11 @@
-# Source Map — FTD Importador Dinâmico
+# Source Map — WP JSON Importer
 
 ## File tree
 
 ```
-ftd-importador-obras/
+wp-json-importer/
 │
-├── ftd-importador-obras.php        Entry point — bootstraps autoloader, registers hooks
+├── wp-json-importer.php        Entry point — bootstraps autoloader, registers hooks
 │
 ├── src/
 │   ├── Autoloader.php              PSR-4 class autoloader (no Composer dependency)
@@ -30,7 +30,7 @@ ftd-importador-obras/
 ├── tests/
 │   ├── TestSanitizer.php
 │   ├── TestCsvParser.php
-│   ├── sample-import.json          Full FTD field structure sample (3 books)
+│   ├── sample-import.json          Full sample field structure (3 books)
 │   └── sample-import-claude.json
 │
 ├── Makefile                        `make zip` — builds distributable archive
@@ -43,7 +43,7 @@ ftd-importador-obras/
 
 ```mermaid
 graph TD
-    EP["ftd-importador-obras.php<br/><i>entry point</i>"]
+    EP["wp-json-importer.php<br/><i>entry point</i>"]
 
     subgraph Admin
         AP["AdminPage"]
@@ -93,8 +93,8 @@ graph TD
 
 ```mermaid
 flowchart TD
-    A([User opens Importador FTD]) --> B[Select CPT + upload .json]
-    B --> C[JS POST → wp_ajax_ftd_prepare_mapping]
+    A([User opens WP JSON Importer]) --> B[Select CPT + upload .json]
+    B --> C[JS POST → wp_ajax_wpji_prepare_mapping]
 
     subgraph handlePrepareMapping
         C --> D{nonce + capability\ncheck}
@@ -110,7 +110,7 @@ flowchart TD
 
     J --> K[JS renders mapping table\nusing safe DOM nodes]
     K --> L[User maps JSON keys → WP fields\nand picks upsert key]
-    L --> M[JS POST → wp_ajax_ftd_execute_import]
+    L --> M[JS POST → wp_ajax_wpji_execute_import]
 
     subgraph handleExecuteImport
         M --> N{nonce + capability\ncheck}
@@ -146,8 +146,8 @@ flowchart TD
 
 | Hook | Handler | Auth | Key inputs | Returns |
 |---|---|---|---|---|
-| `wp_ajax_ftd_prepare_mapping` | `AjaxHandler::handlePrepareMapping` | nonce `ftd_upload_json` + `manage_options` | `$_FILES['import_file']`, `$_POST['target_cpt']` | `json_keys[]`, `wp_fields[]` |
-| `wp_ajax_ftd_execute_import` | `AjaxHandler::handleExecuteImport` | nonce `ftd_upload_json` + `manage_options` | `$_POST['mapping']`, `$_POST['upsert_key']`, `$_POST['target_cpt']` | `processed` count, `errors[]` |
+| `wp_ajax_wpji_prepare_mapping` | `AjaxHandler::handlePrepareMapping` | nonce `wpji_upload_json` + `manage_options` | `$_FILES['import_file']`, `$_POST['target_cpt']` | `json_keys[]`, `wp_fields[]` |
+| `wp_ajax_wpji_execute_import` | `AjaxHandler::handleExecuteImport` | nonce `wpji_upload_json` + `manage_options` | `$_POST['mapping']`, `$_POST['upsert_key']`, `$_POST['target_cpt']` | `processed` count, `errors[]` |
 
 ---
 
