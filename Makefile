@@ -1,4 +1,4 @@
-PLUGIN_SLUG = ftd-importador-obras
+PLUGIN_SLUG = wp-json-importer
 OUT         = ../$(PLUGIN_SLUG).zip
 
 .PHONY: zip test

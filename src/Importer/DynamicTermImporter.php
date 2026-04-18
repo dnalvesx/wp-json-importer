@@ -1,11 +1,11 @@
 <?php
 declare(strict_types=1);
 
-namespace Ftd\ImportadorObras\Importer;
+namespace WpJsonImporter\Importer;
 
-use Ftd\ImportadorObras\Common\Sanitizer;
-use Ftd\ImportadorObras\Contracts\ImporterInterface;
-use Ftd\ImportadorObras\Contracts\LoggerInterface;
+use WpJsonImporter\Common\Sanitizer;
+use WpJsonImporter\Contracts\ImporterInterface;
+use WpJsonImporter\Contracts\LoggerInterface;
 
 /**
  * Imports rows into a WordPress taxonomy as terms.
@@ -91,7 +91,7 @@ class DynamicTermImporter implements ImporterInterface
                FROM {$wpdb->termmeta} tm
          INNER JOIN {$wpdb->term_taxonomy} tt ON tm.term_id = tt.term_id
               WHERE tt.taxonomy = %s
-                AND tm.meta_key IN ('_ftd_external_id', %s)
+                AND tm.meta_key IN ('_wpji_external_id', %s)
                 AND tm.meta_value IN ($placeholders)",
             array_merge([$taxonomy, $upsertKey], $upsertValues)
         ));
@@ -180,8 +180,8 @@ class DynamicTermImporter implements ImporterInterface
 
         // Persist external_id for reliable future upserts
         if ($upsertKey !== 'name' && $upsertKey !== 'slug') {
-            update_term_meta($termId, '_ftd_external_id', sanitize_text_field((string) $upsertValue));
-            update_term_meta($termId, '_ftd_upsert_key', sanitize_text_field($upsertKey));
+            update_term_meta($termId, '_wpji_external_id', sanitize_text_field((string) $upsertValue));
+            update_term_meta($termId, '_wpji_upsert_key', sanitize_text_field($upsertKey));
         }
 
         // Process remaining mapped fields (ACF + custom term meta)
@@ -235,7 +235,7 @@ class DynamicTermImporter implements ImporterInterface
             return $term ? (int) $term->term_id : 0;
         }
 
-        // Lookup by term meta — try _ftd_external_id first
+        // Lookup by term meta — try _wpji_external_id first
         $terms = get_terms([
             'taxonomy'   => $taxonomy,
             'hide_empty' => false,
@@ -243,7 +243,7 @@ class DynamicTermImporter implements ImporterInterface
             'fields'     => 'ids',
             'meta_query' => [
                 'relation' => 'OR',
-                ['key' => '_ftd_external_id', 'value' => $upsertValue, 'compare' => '='],
+                ['key' => '_wpji_external_id', 'value' => $upsertValue, 'compare' => '='],
                 ['key' => $upsertKey,         'value' => $upsertValue, 'compare' => '='],
             ],
         ]);

@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace Ftd\ImportadorObras\Queue;
+namespace WpJsonImporter\Queue;
 
 /**
  * Value object representing an import job.

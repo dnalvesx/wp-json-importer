@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace Ftd\ImportadorObras\Common;
+namespace WpJsonImporter\Common;
 
 class Sanitizer
 {
@@ -73,7 +73,7 @@ class Sanitizer
      *  - Placeholder detection: rejects tiny fallback images (< 15KB)
      *    that are commonly returned when the real image is missing on the
      *    source server.
-     *  - Source tracking: stores the original URL as `_ftd_source_url`
+     *  - Source tracking: stores the original URL as `_wpji_source_url`
      *    post meta on the attachment for auditing and dedup.
      *
      * @param string $url    The image URL to sideload
@@ -128,14 +128,14 @@ class Sanitizer
         }
 
         // ── 4. Store source URL for future dedup ──
-        update_post_meta($attachmentId, '_ftd_source_url', $normalizedUrl);
+        update_post_meta($attachmentId, '_wpji_source_url', $normalizedUrl);
 
         return $attachmentId;
     }
 
     /**
      * Find an existing attachment that was previously sideloaded from
-     * the given URL (tracked via _ftd_source_url meta).
+     * the given URL (tracked via _wpji_source_url meta).
      */
     private static function findAttachmentBySourceUrl(string $normalizedUrl): int
     {
@@ -143,7 +143,7 @@ class Sanitizer
 
         $id = $wpdb->get_var($wpdb->prepare(
             "SELECT post_id FROM {$wpdb->postmeta}
-              WHERE meta_key = '_ftd_source_url'
+              WHERE meta_key = '_wpji_source_url'
                 AND meta_value = %s
               LIMIT 1",
             $normalizedUrl

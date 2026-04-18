@@ -1,13 +1,13 @@
 <?php
 declare(strict_types=1);
 
-namespace Ftd\ImportadorObras\Queue;
+namespace WpJsonImporter\Queue;
 
-use Ftd\ImportadorObras\Common\ImportLogger;
-use Ftd\ImportadorObras\Importer\DynamicImporter;
-use Ftd\ImportadorObras\Importer\DynamicTermImporter;
-use Ftd\ImportadorObras\Importer\FieldTypeResolver;
-use Ftd\ImportadorObras\Importer\JsonStreamReader;
+use WpJsonImporter\Common\ImportLogger;
+use WpJsonImporter\Importer\DynamicImporter;
+use WpJsonImporter\Importer\DynamicTermImporter;
+use WpJsonImporter\Importer\FieldTypeResolver;
+use WpJsonImporter\Importer\JsonStreamReader;
 
 /**
  * Background worker that processes import jobs via WP-Cron.
@@ -18,7 +18,7 @@ use Ftd\ImportadorObras\Importer\JsonStreamReader;
  */
 class QueueWorker
 {
-    public const CRON_HOOK = 'ftd_process_import_queue';
+    public const CRON_HOOK = 'wpji_process_queue';
 
     /** Maximum seconds per chunk before self-rescheduling */
     private const TIME_LIMIT_SECONDS = 25;
@@ -73,7 +73,7 @@ class QueueWorker
         }
 
         // Atomic lock: only one chunk at a time per job.
-        $lockKey = 'ftd_job_lock_' . $jobId;
+        $lockKey = 'wpji_job_lock_' . $jobId;
         if (!$this->acquireLock($lockKey, self::TIME_LIMIT_SECONDS + 10)) {
             return $job;
         }
@@ -122,7 +122,7 @@ class QueueWorker
             return; // Nothing to do
         }
 
-        $lockKey = 'ftd_job_lock_' . $job->id;
+        $lockKey = 'wpji_job_lock_' . $job->id;
         if (!$this->acquireLock($lockKey, self::TIME_LIMIT_SECONDS + 10)) {
             // AJAX is already processing this job — let it
             return;

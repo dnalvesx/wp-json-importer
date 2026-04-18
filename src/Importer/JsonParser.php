@@ -1,9 +1,9 @@
 <?php
 declare(strict_types=1);
 
-namespace Ftd\ImportadorObras\Importer;
+namespace WpJsonImporter\Importer;
 
-use Ftd\ImportadorObras\Contracts\ParserInterface;
+use WpJsonImporter\Contracts\ParserInterface;
 use RuntimeException;
 use Generator;
 

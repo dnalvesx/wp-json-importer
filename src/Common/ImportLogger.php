@@ -1,14 +1,14 @@
 <?php
 declare(strict_types=1);
 
-namespace Ftd\ImportadorObras\Common;
+namespace WpJsonImporter\Common;
 
-use Ftd\ImportadorObras\Contracts\LoggerInterface;
+use WpJsonImporter\Contracts\LoggerInterface;
 
 /**
  * File-based structured logger.
  *
- * Writes JSON-lines to wp-content/uploads/ftd-logs/.
+ * Writes JSON-lines to wp-content/uploads/wpji-logs/.
  * Each import job gets its own log file identified by $jobId.
  */
 class ImportLogger implements LoggerInterface
@@ -26,13 +26,13 @@ class ImportLogger implements LoggerInterface
     {
         $uploadDir = wp_upload_dir();
         // Use private subdirectory at the upload basedir level.
-        // Better: use WP_CONTENT_DIR/private/ftd-logs (outside uploads URL)
+        // Better: use WP_CONTENT_DIR/private/wpji-logs (outside uploads URL)
         // when WP_CONTENT_DIR is writable, else fall back to uploads with hardening.
-        $privateDir = WP_CONTENT_DIR . '/private/ftd-logs';
+        $privateDir = WP_CONTENT_DIR . '/private/wpji-logs';
         if (wp_mkdir_p($privateDir) && is_writable($privateDir)) {
             $this->logDir = $privateDir;
         } else {
-            $this->logDir = trailingslashit($uploadDir['basedir']) . 'ftd-logs';
+            $this->logDir = trailingslashit($uploadDir['basedir']) . 'wpji-logs';
         }
         $this->jobId = $jobId ?: wp_generate_uuid4();
 
@@ -100,11 +100,11 @@ class ImportLogger implements LoggerInterface
      */
     public static function readLog(string $jobId): array
     {
-        $privateDir = WP_CONTENT_DIR . '/private/ftd-logs';
+        $privateDir = WP_CONTENT_DIR . '/private/wpji-logs';
         $uploadDir  = wp_upload_dir();
         $logDir = is_dir($privateDir)
             ? $privateDir
-            : trailingslashit($uploadDir['basedir']) . 'ftd-logs';
+            : trailingslashit($uploadDir['basedir']) . 'wpji-logs';
         $logFile = $logDir . '/' . sanitize_file_name($jobId) . '.jsonl';
 
         if (!file_exists($logFile)) {
@@ -130,11 +130,11 @@ class ImportLogger implements LoggerInterface
      */
     public static function listLogs(): array
     {
-        $privateDir = WP_CONTENT_DIR . '/private/ftd-logs';
+        $privateDir = WP_CONTENT_DIR . '/private/wpji-logs';
         $uploadDir  = wp_upload_dir();
         $logDir = is_dir($privateDir)
             ? $privateDir
-            : trailingslashit($uploadDir['basedir']) . 'ftd-logs';
+            : trailingslashit($uploadDir['basedir']) . 'wpji-logs';
 
         if (!is_dir($logDir)) {
             return [];
@@ -225,7 +225,7 @@ class ImportLogger implements LoggerInterface
         // PHP fallback for any server (Nginx etc.) — the .jsonl extension
         // alone is enough to bypass .htaccess on Nginx, so an index.php
         // is not sufficient. The real protection is that we now write to
-        // WP_CONTENT_DIR/private/ftd-logs which is NOT under uploads/
+        // WP_CONTENT_DIR/private/wpji-logs which is NOT under uploads/
         // and therefore not directly URL-routable in default configs.
         $indexFile = $this->logDir . '/index.php';
         if (!file_exists($indexFile)) {

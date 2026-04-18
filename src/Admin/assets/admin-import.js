@@ -1,39 +1,39 @@
 /**
- * FTD Importador — Admin Import JS (v3.1)
+ * WP JSON Importer — Admin Import JS (v3.1)
  *
  * - Two-step import flow (upload+map → execute)
  * - Async queue with browser-driven chunk loop
  * - Auto-detection and resume of in-progress imports on page load
  * - ETA calculation, status indicators, beforeunload warning
  *
- * Uses ftdImporter global (localized via wp_localize_script).
+ * Uses wpjiImporter global (localized via wp_localize_script).
  */
 (function () {
     'use strict';
 
     document.addEventListener('DOMContentLoaded', function () {
-        const setupForm        = document.getElementById('ftd-import-setup');
-        const executeForm      = document.getElementById('ftd-execute-import');
-        const mappingContainer = document.getElementById('ftd-mapping-container');
-        const tableBody        = document.getElementById('ftd-mapping-table-body');
+        const setupForm        = document.getElementById('wpji-import-setup');
+        const executeForm      = document.getElementById('wpji-execute-import');
+        const mappingContainer = document.getElementById('wpji-mapping-container');
+        const tableBody        = document.getElementById('wpji-mapping-table-body');
         const upsertSelect     = document.getElementById('upsert_key');
-        const spinner          = document.getElementById('ftd-spinner');
+        const spinner          = document.getElementById('wpji-spinner');
         const btnCarregar      = document.getElementById('btn-carregar');
         const btnProcessar     = document.getElementById('btn-processar');
-        const resultBox        = document.getElementById('ftd-result-box');
-        const progressContainer= document.getElementById('ftd-progress-container');
-        const progressBar      = document.getElementById('ftd-progress-bar');
-        const progressText     = document.getElementById('ftd-progress-text');
-        const progressSpinner  = document.getElementById('ftd-progress-spinner');
-        const progressStatus   = document.getElementById('ftd-progress-status');
-        const progressRows     = document.getElementById('ftd-progress-rows');
-        const progressEta      = document.getElementById('ftd-progress-eta');
-        const backgroundNotice = document.getElementById('ftd-background-notice');
-        const historyContainer = document.getElementById('ftd-history-container');
-        const resumeBanner     = document.getElementById('ftd-resume-banner');
-        const resumeBtn        = document.getElementById('ftd-resume-btn');
-        const resumeTitle      = document.getElementById('ftd-resume-title');
-        const resumeSubtitle   = document.getElementById('ftd-resume-subtitle');
+        const resultBox        = document.getElementById('wpji-result-box');
+        const progressContainer= document.getElementById('wpji-progress-container');
+        const progressBar      = document.getElementById('wpji-progress-bar');
+        const progressText     = document.getElementById('wpji-progress-text');
+        const progressSpinner  = document.getElementById('wpji-progress-spinner');
+        const progressStatus   = document.getElementById('wpji-progress-status');
+        const progressRows     = document.getElementById('wpji-progress-rows');
+        const progressEta      = document.getElementById('wpji-progress-eta');
+        const backgroundNotice = document.getElementById('wpji-background-notice');
+        const historyContainer = document.getElementById('wpji-history-container');
+        const resumeBanner     = document.getElementById('wpji-resume-banner');
+        const resumeBtn        = document.getElementById('wpji-resume-btn');
+        const resumeTitle      = document.getElementById('wpji-resume-title');
+        const resumeSubtitle   = document.getElementById('wpji-resume-subtitle');
 
         let selectedCpt        = '';
         let chunkLoopActive    = false;
@@ -49,13 +49,13 @@
 
         function getTypeBadgeClass(type) {
             const map = {
-                text: 'ftd-type-text', number: 'ftd-type-number', url: 'ftd-type-url',
-                wysiwyg: 'ftd-type-wysiwyg', taxonomy: 'ftd-type-taxonomy',
-                acfe_taxonomy_terms: 'ftd-type-acfe_taxonomy_terms',
-                image: 'ftd-type-image', gallery: 'ftd-type-gallery',
-                relationship: 'ftd-type-relationship', tab: 'ftd-type-tab',
+                text: 'wpji-type-text', number: 'wpji-type-number', url: 'wpji-type-url',
+                wysiwyg: 'wpji-type-wysiwyg', taxonomy: 'wpji-type-taxonomy',
+                acfe_taxonomy_terms: 'wpji-type-acfe_taxonomy_terms',
+                image: 'wpji-type-image', gallery: 'wpji-type-gallery',
+                relationship: 'wpji-type-relationship', tab: 'wpji-type-tab',
             };
-            return map[type] || 'ftd-type-text';
+            return map[type] || 'wpji-type-text';
         }
 
         function getTypeLabel(type) {
@@ -107,11 +107,11 @@
         async function ajaxPost(action, data) {
             const formData = new FormData();
             formData.append('action', action);
-            formData.append('nonce', ftdImporter.nonce);
+            formData.append('nonce', wpjiImporter.nonce);
             for (const [k, v] of Object.entries(data)) {
                 formData.append(k, v);
             }
-            const resp = await fetch(ftdImporter.ajaxUrl, { method: 'POST', body: formData });
+            const resp = await fetch(wpjiImporter.ajaxUrl, { method: 'POST', body: formData });
             return resp.json();
         }
 
@@ -119,7 +119,7 @@
 
         async function checkForActiveImport() {
             try {
-                const result = await ajaxPost('ftd_get_import_history', {});
+                const result = await ajaxPost('wpji_get_import_history', {});
                 if (!result.success || !result.data.history) return null;
 
                 // Find the newest job that is still pending or processing
@@ -188,7 +188,7 @@
 
         function setProgressStatus(level, label) {
             if (!progressStatus) return;
-            progressStatus.className = 'ftd-progress-status ' + level;
+            progressStatus.className = 'wpji-progress-status ' + level;
             progressStatus.textContent = label;
             if (progressSpinner) {
                 progressSpinner.classList.toggle('hidden',
@@ -229,9 +229,9 @@
 
             // Counters
             const els = {
-                created: document.getElementById('ftd-stat-created'),
-                updated: document.getElementById('ftd-stat-updated'),
-                errors:  document.getElementById('ftd-stat-errors'),
+                created: document.getElementById('wpji-stat-created'),
+                updated: document.getElementById('wpji-stat-updated'),
+                errors:  document.getElementById('wpji-stat-errors'),
             };
             if (els.created) els.created.textContent = (d.created_count || 0).toLocaleString('pt-BR');
             if (els.updated) els.updated.textContent = (d.updated_count || 0).toLocaleString('pt-BR');
@@ -278,7 +278,7 @@
             if (!chunkLoopActive) return;
 
             try {
-                const result = await ajaxPost('ftd_process_chunk', { job_id: jobId });
+                const result = await ajaxPost('wpji_process_chunk', { job_id: jobId });
 
                 if (!result.success) {
                     chunkLoopActive = false;
@@ -298,7 +298,7 @@
 
                 // Show row errors if any
                 if (d.recent_errors && d.recent_errors.length > 0) {
-                    const errorList = document.getElementById('ftd-error-list');
+                    const errorList = document.getElementById('wpji-error-list');
                     if (errorList) {
                         errorList.innerHTML = '';
                         d.recent_errors.forEach(function (err) {
@@ -362,10 +362,10 @@
 
         async function loadHistory() {
             try {
-                const result = await ajaxPost('ftd_get_import_history', {});
+                const result = await ajaxPost('wpji_get_import_history', {});
                 if (!result.success || !result.data.history) return;
 
-                const tbody = document.getElementById('ftd-history-tbody');
+                const tbody = document.getElementById('wpji-history-tbody');
                 if (!tbody) return;
                 tbody.innerHTML = '';
 
@@ -392,7 +392,7 @@
 
                     const tdStatus = document.createElement('td');
                     const badge = document.createElement('span');
-                    badge.className = 'ftd-status-badge ftd-status-' + job.status;
+                    badge.className = 'wpji-status-badge wpji-status-' + job.status;
                     badge.appendChild(safeText(getStatusLabel(job.status)));
                     tdStatus.appendChild(badge);
                     tr.appendChild(tdStatus);
@@ -461,7 +461,7 @@
 
         async function retryImport(jobId, mode) {
             try {
-                const result = await ajaxPost('ftd_retry_import', { job_id: jobId, mode: mode || 'resume' });
+                const result = await ajaxPost('wpji_retry_import', { job_id: jobId, mode: mode || 'resume' });
                 if (result.success) {
                     showResult('Importação reagendada (' + (mode === 'restart' ? 'reiniciada' : 'continuando') + ').', 'info');
                     attachToJob(jobId);
@@ -478,11 +478,11 @@
             if (!confirm('Remover todo o histórico de importações? Importações em andamento serão preservadas.')) {
                 return;
             }
-            const btn = document.getElementById('ftd-clear-history-btn');
+            const btn = document.getElementById('wpji-clear-history-btn');
             if (btn) { btn.disabled = true; btn.textContent = 'Limpando…'; }
 
             try {
-                const result = await ajaxPost('ftd_clear_history', {});
+                const result = await ajaxPost('wpji_clear_history', {});
                 if (result.success) {
                     showResult(result.data.message, 'info');
                     loadHistory();
@@ -496,7 +496,7 @@
             }
         }
 
-        const clearBtn = document.getElementById('ftd-clear-history-btn');
+        const clearBtn = document.getElementById('wpji-clear-history-btn');
         if (clearBtn) clearBtn.addEventListener('click', clearHistory);
 
         // --- STEP 1: Upload & prepare mapping ---
@@ -513,10 +513,10 @@
                 resultBox.style.display = 'none';
 
                 const formData = new FormData(this);
-                formData.append('action', 'ftd_prepare_mapping');
+                formData.append('action', 'wpji_prepare_mapping');
 
                 try {
-                    const response = await fetch(ftdImporter.ajaxUrl, { method: 'POST', body: formData });
+                    const response = await fetch(wpjiImporter.ajaxUrl, { method: 'POST', body: formData });
                     const result = await response.json();
 
                     if (!result.success) {
@@ -527,7 +527,7 @@
                     const wpFields = result.data.wp_fields;
                     const jsonKeys = result.data.json_keys;
 
-                    const rowCountInfo = document.getElementById('ftd-row-count');
+                    const rowCountInfo = document.getElementById('wpji-row-count');
                     if (rowCountInfo && result.data.row_count) {
                         rowCountInfo.textContent = result.data.row_count + ' linhas encontradas no arquivo.';
                         rowCountInfo.style.display = 'block';
@@ -546,7 +546,7 @@
                         tdLabel.appendChild(safeText(' '));
 
                         const typeBadge = document.createElement('span');
-                        typeBadge.className = 'ftd-type-badge ' + badgeClass;
+                        typeBadge.className = 'wpji-type-badge ' + badgeClass;
                         typeBadge.appendChild(safeText(typeLabel));
                         tdLabel.appendChild(typeBadge);
 
@@ -615,7 +615,7 @@
                 const chunkSize = chunkInput ? chunkInput.value : '50';
 
                 try {
-                    const result = await ajaxPost('ftd_execute_import', {
+                    const result = await ajaxPost('wpji_execute_import', {
                         upsert_key: document.getElementById('upsert_key').value,
                         target_cpt: selectedCpt,
                         mapping: JSON.stringify(mappingData),

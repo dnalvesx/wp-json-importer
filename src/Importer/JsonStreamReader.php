@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace Ftd\ImportadorObras\Importer;
+namespace WpJsonImporter\Importer;
 
 use Generator;
 use RuntimeException;

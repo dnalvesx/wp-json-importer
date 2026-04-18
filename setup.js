@@ -1,20 +1,20 @@
 const fs = require('fs');
 const path = require('path');
 
-// --- SETUP FTD Importador Obras ---
+// --- SETUP WP JSON Importer ---
 // DATA: 15/04/2026
 // PROJETO: Importador visual JSON com mapeamento dinâmico de CPTs e ACF.
 
-const PLUGIN_SLUG = 'ftd-importador-obras';
+const PLUGIN_SLUG = 'wp-json-importer';
 const ROOT_DIR = path.resolve(PLUGIN_SLUG);
 
 console.log(`>>> Gerando Estrutura de Engenharia para: ${PLUGIN_SLUG}`);
 
 const files = {
   // 1. Plugin Main File
-  'ftd-importador-obras.php': `<?php
+  'wp-json-importer.php': `<?php
 /**
- * Plugin Name: FTD Importador Dinâmico (Enterprise)
+ * Plugin Name: WP JSON Importer
  * Description: Importador visual JSON com mapeamento dinâmico de CPTs e ACF.
  * Version: 3.0.0
  * Author: Engineering Team
@@ -30,7 +30,7 @@ register_activation_hook(__FILE__, static function (): void {
     if (version_compare(PHP_VERSION, '8.0', '<')) {
         deactivate_plugins(plugin_basename(__FILE__));
         wp_die(
-            'FTD Importador Dinâmico requer PHP 8.0 ou superior. ' .
+            'WP JSON Importer requires PHP 8.0 ou superior. ' .
             'Versão detectada: ' . PHP_VERSION,
             'Requisito não atendido',
             ['back_link' => true]
@@ -40,14 +40,14 @@ register_activation_hook(__FILE__, static function (): void {
 
 require_once __DIR__ . '/src/Autoloader.php';
 
-use Ftd\\ImportadorObras\\Autoloader;
-use Ftd\\ImportadorObras\\Admin\\AdminPage;
-use Ftd\\ImportadorObras\\Importer\\AjaxHandler;
-use Ftd\\ImportadorObras\\Queue\\QueueWorker;
+use WpJsonImporter\\Autoloader;
+use WpJsonImporter\\Admin\\AdminPage;
+use WpJsonImporter\\Importer\\AjaxHandler;
+use WpJsonImporter\\Queue\\QueueWorker;
 
 $autoloader = new Autoloader();
 $autoloader->register();
-$autoloader->addNamespace('Ftd\\ImportadorObras', __DIR__ . '/src');
+$autoloader->addNamespace('WpJsonImporter', __DIR__ . '/src');
 
 add_action('plugins_loaded', function () {
     (new AdminPage())->registerHooks();
@@ -60,7 +60,7 @@ add_action('plugins_loaded', function () {
   'src/Autoloader.php': `<?php
 declare(strict_types=1);
 
-namespace Ftd\\ImportadorObras;
+namespace WpJsonImporter;
 
 class Autoloader {
     private array $namespaces = [];
@@ -89,14 +89,14 @@ class Autoloader {
   'src/Common/ImportLogger.php': `<?php
 declare(strict_types=1);
 
-namespace Ftd\\ImportadorObras\\Common;
+namespace WpJsonImporter\\Common;
 
-use Ftd\\ImportadorObras\\Contracts\\LoggerInterface;
+use WpJsonImporter\\Contracts\\LoggerInterface;
 
 class ImportLogger implements LoggerInterface {
     public function log(string $message, string $level = 'info'): void {
         // Implementação de log simples
-        error_log("[FTD-IMPORT] [{$level}] {$message}");
+        error_log("[WPJI-IMPORT] [{$level}] {$message}");
     }
 }
 `,
@@ -105,7 +105,7 @@ class ImportLogger implements LoggerInterface {
   'src/Contracts/ImporterInterface.php': `<?php
 declare(strict_types=1);
 
-namespace Ftd\\ImportadorObras\\Contracts;
+namespace WpJsonImporter\\Contracts;
 
 interface ImporterInterface {
     public function import(array $data, array $mapping): array;
@@ -116,15 +116,15 @@ interface ImporterInterface {
   'src/Importer/AjaxHandler.php': `<?php
 declare(strict_types=1);
 
-namespace Ftd\\ImportadorObras\\Importer;
+namespace WpJsonImporter\\Importer;
 
 class AjaxHandler {
     public function registerHooks(): void {
-        add_action('wp_ajax_ftd_start_import', [$this, 'handleStartImport']);
+        add_action('wp_ajax_wpji_start_import', [$this, 'handleStartImport']);
     }
 
     public function handleStartImport(): void {
-        check_ajax_referer('ftd_import_nonce');
+        check_ajax_referer('wpji_import_nonce');
         if (!current_user_can('manage_options')) {
             wp_send_json_error('Permissão negada');
         }
@@ -138,11 +138,11 @@ class AjaxHandler {
   'src/Queue/QueueWorker.php': `<?php
 declare(strict_types=1);
 
-namespace Ftd\\ImportadorObras\\Queue;
+namespace WpJsonImporter\\Queue;
 
 class QueueWorker {
     public function registerHooks(): void {
-        add_action('ftd_process_import_queue', [$this, 'process']);
+        add_action('wpji_process_queue', [$this, 'process']);
     }
 
     public function process(): void {
@@ -152,7 +152,7 @@ class QueueWorker {
 `,
 
   // 7. README.md
-  'README.md': `# FTD Importador Dinâmico (Enterprise)
+  'README.md': `# WP JSON Importer
 
 Importador visual de arquivos JSON com mapeamento dinâmico de Custom Post Types (CPTs) e Advanced Custom Fields (ACF).
 
@@ -177,4 +177,4 @@ Object.keys(files).forEach(fileName => {
   fs.writeFileSync(filePath, files[fileName]);
   console.log(`[CRIADO/ATUALIZADO]: ${fileName}`);
 });
-console.log(`[SETUP FTD Importador Obras CONCLUÍDO]`);
+console.log(`[SETUP WP JSON Importer CONCLUÍDO]`);

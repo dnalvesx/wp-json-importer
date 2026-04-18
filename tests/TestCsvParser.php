@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-use Ftd\ImportadorObras\Importer\CsvParser;
+use WpJsonImporter\Importer\CsvParser;
 
 class TestCsvParser extends WP_UnitTestCase
 {

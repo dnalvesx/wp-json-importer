@@ -1,11 +1,11 @@
 <?php
 declare(strict_types=1);
 
-namespace Ftd\ImportadorObras\Importer;
+namespace WpJsonImporter\Importer;
 
-use Ftd\ImportadorObras\Common\Sanitizer;
-use Ftd\ImportadorObras\Contracts\ImporterInterface;
-use Ftd\ImportadorObras\Contracts\LoggerInterface;
+use WpJsonImporter\Common\Sanitizer;
+use WpJsonImporter\Contracts\ImporterInterface;
+use WpJsonImporter\Contracts\LoggerInterface;
 
 class DynamicImporter implements ImporterInterface
 {
@@ -57,7 +57,7 @@ class DynamicImporter implements ImporterInterface
              INNER JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id
                   WHERE p.post_type = %s
                     AND p.post_status != 'trash'
-                    AND pm.meta_key IN ('_ftd_external_id', %s)
+                    AND pm.meta_key IN ('_wpji_external_id', %s)
                     AND pm.meta_value IN ($placeholders)",
                 array_merge([$cpt, $upsertKey], $upsertValues)
             ));
@@ -155,8 +155,8 @@ class DynamicImporter implements ImporterInterface
 
         // Store external_id as post meta for reliable future upserts
         if ($upsertKey !== 'post_title') {
-            update_post_meta($postId, '_ftd_external_id', sanitize_text_field((string)$upsertValue));
-            update_post_meta($postId, '_ftd_upsert_key', sanitize_text_field($upsertKey));
+            update_post_meta($postId, '_wpji_external_id', sanitize_text_field((string)$upsertValue));
+            update_post_meta($postId, '_wpji_upsert_key', sanitize_text_field($upsertKey));
         }
 
         // Handle featured image (post thumbnail)
@@ -255,7 +255,7 @@ class DynamicImporter implements ImporterInterface
             return !empty($query->posts) ? $query->posts[0] : 0;
         }
 
-        // Try _ftd_external_id first (our canonical idempotency key)
+        // Try _wpji_external_id first (our canonical idempotency key)
         $query = new \WP_Query([
             'post_type'      => $cpt,
             'post_status'    => 'any',
@@ -265,7 +265,7 @@ class DynamicImporter implements ImporterInterface
             'meta_query'     => [
                 'relation' => 'OR',
                 [
-                    'key'     => '_ftd_external_id',
+                    'key'     => '_wpji_external_id',
                     'value'   => (string) $upsertValue,
                     'compare' => '=',
                 ],

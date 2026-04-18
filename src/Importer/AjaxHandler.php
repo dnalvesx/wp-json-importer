@@ -1,12 +1,12 @@
 <?php
 declare(strict_types=1);
 
-namespace Ftd\ImportadorObras\Importer;
+namespace WpJsonImporter\Importer;
 
-use Ftd\ImportadorObras\Common\ImportLogger;
-use Ftd\ImportadorObras\Queue\ImportJob;
-use Ftd\ImportadorObras\Queue\ImportQueue;
-use Ftd\ImportadorObras\Queue\QueueWorker;
+use WpJsonImporter\Common\ImportLogger;
+use WpJsonImporter\Queue\ImportJob;
+use WpJsonImporter\Queue\ImportQueue;
+use WpJsonImporter\Queue\QueueWorker;
 
 class AjaxHandler
 {
@@ -15,13 +15,13 @@ class AjaxHandler
 
     public function registerHooks(): void
     {
-        add_action('wp_ajax_ftd_prepare_mapping', [$this, 'handlePrepareMapping']);
-        add_action('wp_ajax_ftd_execute_import', [$this, 'handleExecuteImport']);
-        add_action('wp_ajax_ftd_process_chunk', [$this, 'handleProcessChunk']);
-        add_action('wp_ajax_ftd_check_import_status', [$this, 'handleCheckStatus']);
-        add_action('wp_ajax_ftd_retry_import', [$this, 'handleRetryImport']);
-        add_action('wp_ajax_ftd_get_import_history', [$this, 'handleGetHistory']);
-        add_action('wp_ajax_ftd_clear_history', [$this, 'handleClearHistory']);
+        add_action('wp_ajax_wpji_prepare_mapping', [$this, 'handlePrepareMapping']);
+        add_action('wp_ajax_wpji_execute_import', [$this, 'handleExecuteImport']);
+        add_action('wp_ajax_wpji_process_chunk', [$this, 'handleProcessChunk']);
+        add_action('wp_ajax_wpji_check_import_status', [$this, 'handleCheckStatus']);
+        add_action('wp_ajax_wpji_retry_import', [$this, 'handleRetryImport']);
+        add_action('wp_ajax_wpji_get_import_history', [$this, 'handleGetHistory']);
+        add_action('wp_ajax_wpji_clear_history', [$this, 'handleClearHistory']);
     }
 
     /**
@@ -31,7 +31,7 @@ class AjaxHandler
     private function enforceRateLimit(string $bucket, int $maxPerMinute = self::RATE_LIMIT_PER_MINUTE): void
     {
         $userId = get_current_user_id();
-        $key    = "ftd_rl_{$bucket}_{$userId}_" . gmdate('YmdHi');
+        $key    = "wpji_rl_{$bucket}_{$userId}_" . gmdate('YmdHi');
         $count  = (int) get_transient($key);
 
         if ($count >= $maxPerMinute) {
@@ -43,7 +43,7 @@ class AjaxHandler
 
     public function handlePrepareMapping(): void
     {
-        check_ajax_referer('ftd_upload_json', 'nonce');
+        check_ajax_referer('wpji_upload_json', 'nonce');
         
         if (!current_user_can('manage_options')) {
             wp_send_json_error('Permissão negada.');
@@ -117,11 +117,11 @@ class AjaxHandler
             wp_send_json_error('Linhas inconsistentes detectadas: ' . implode(', ', $inconsistentRows) . '. Todos os elementos devem ser objetos.');
         }
 
-        $tempFile = wp_tempnam('ftd_import_');
+        $tempFile = wp_tempnam('wpji_import_');
         file_put_contents($tempFile, $fileContent);
         $userId = get_current_user_id();
-        set_transient("ftd_current_import_file_{$userId}", $tempFile, HOUR_IN_SECONDS);
-        set_transient("ftd_current_import_row_count_{$userId}", count($jsonData), HOUR_IN_SECONDS);
+        set_transient("wpji_current_import_file_{$userId}", $tempFile, HOUR_IN_SECONDS);
+        set_transient("wpji_current_import_row_count_{$userId}", count($jsonData), HOUR_IN_SECONDS);
 
         // Build WordPress field list with type information
         if ($targetType === 'taxonomy') {
@@ -217,14 +217,14 @@ class AjaxHandler
      */
     public function handleExecuteImport(): void
     {
-        check_ajax_referer('ftd_upload_json', 'nonce');
+        check_ajax_referer('wpji_upload_json', 'nonce');
         
         if (!current_user_can('manage_options')) {
             wp_send_json_error('Permissão negada.');
         }
 
         $userId = get_current_user_id();
-        $tempFile = get_transient("ftd_current_import_file_{$userId}");
+        $tempFile = get_transient("wpji_current_import_file_{$userId}");
         if (!$tempFile || !file_exists($tempFile)) {
             wp_send_json_error('Sessão expirada. Faça o upload novamente.');
         }
@@ -256,7 +256,7 @@ class AjaxHandler
             wp_send_json_error('Nenhum campo foi mapeado para importação.');
         }
 
-        $totalRows = (int) get_transient("ftd_current_import_row_count_{$userId}");
+        $totalRows = (int) get_transient("wpji_current_import_row_count_{$userId}");
         if ($totalRows === 0) {
             // Fallback: count from file
             $content = file_get_contents($tempFile);
@@ -301,8 +301,8 @@ class AjaxHandler
         }
 
         // Only clean up transients AFTER successful enqueue
-        delete_transient("ftd_current_import_file_{$userId}");
-        delete_transient("ftd_current_import_row_count_{$userId}");
+        delete_transient("wpji_current_import_file_{$userId}");
+        delete_transient("wpji_current_import_row_count_{$userId}");
 
         // Schedule immediate background processing
         QueueWorker::scheduleProcessing();
@@ -320,7 +320,7 @@ class AjaxHandler
      */
     public function handleProcessChunk(): void
     {
-        check_ajax_referer('ftd_upload_json', 'nonce');
+        check_ajax_referer('wpji_upload_json', 'nonce');
 
         if (!current_user_can('manage_options')) {
             wp_send_json_error('Permissão negada.');
@@ -362,7 +362,7 @@ class AjaxHandler
      */
     public function handleCheckStatus(): void
     {
-        check_ajax_referer('ftd_upload_json', 'nonce');
+        check_ajax_referer('wpji_upload_json', 'nonce');
 
         if (!current_user_can('manage_options')) {
             wp_send_json_error('Permissão negada.');
@@ -410,7 +410,7 @@ class AjaxHandler
      */
     public function handleRetryImport(): void
     {
-        check_ajax_referer('ftd_upload_json', 'nonce');
+        check_ajax_referer('wpji_upload_json', 'nonce');
 
         if (!current_user_can('manage_options')) {
             wp_send_json_error('Permissão negada.');
@@ -446,7 +446,7 @@ class AjaxHandler
      */
     public function handleGetHistory(): void
     {
-        check_ajax_referer('ftd_upload_json', 'nonce');
+        check_ajax_referer('wpji_upload_json', 'nonce');
 
         if (!current_user_can('manage_options')) {
             wp_send_json_error('Permissão negada.');
@@ -485,7 +485,7 @@ class AjaxHandler
      */
     public function handleClearHistory(): void
     {
-        check_ajax_referer('ftd_upload_json', 'nonce');
+        check_ajax_referer('wpji_upload_json', 'nonce');
 
         if (!current_user_can('manage_options')) {
             wp_send_json_error('Permissão negada.');

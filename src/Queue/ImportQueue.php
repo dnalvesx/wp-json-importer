@@ -1,14 +1,14 @@
 <?php
 declare(strict_types=1);
 
-namespace Ftd\ImportadorObras\Queue;
+namespace WpJsonImporter\Queue;
 
 /**
  * Option-based import job queue.
  *
  * Uses wp_options to store jobs — zero custom tables required.
- * Each job is stored as a separate option: ftd_import_job_{id}
- * A master index option (ftd_import_job_index) tracks all job IDs.
+ * Each job is stored as a separate option: wpji_import_job_{id}
+ * A master index option (wpji_import_job_index) tracks all job IDs.
  *
  * Concurrency safety:
  *   dequeue() uses an atomic compare-and-swap UPDATE to claim a job.
@@ -18,8 +18,8 @@ namespace Ftd\ImportadorObras\Queue;
  */
 class ImportQueue
 {
-    private const INDEX_OPTION = 'ftd_import_job_index';
-    private const JOB_PREFIX   = 'ftd_import_job_';
+    private const INDEX_OPTION = 'wpji_import_job_index';
+    private const JOB_PREFIX   = 'wpji_import_job_';
     private const MAX_HISTORY  = 50;
 
     /**

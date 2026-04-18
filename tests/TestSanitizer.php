@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-use Ftd\ImportadorObras\Common\Sanitizer;
+use WpJsonImporter\Common\Sanitizer;
 
 class TestSanitizer extends WP_UnitTestCase
 {

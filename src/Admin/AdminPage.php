@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace Ftd\ImportadorObras\Admin;
+namespace WpJsonImporter\Admin;
 
 class AdminPage
 {
@@ -14,10 +14,10 @@ class AdminPage
     public function addMenuPage(): void
     {
         add_menu_page(
-            'Importador FTD',
-            'Importador FTD',
+            'WP JSON Importer',
+            'WP JSON Importer',
             'manage_options',
-            'ftd-importador',
+            'wp-json-importer',
             [$this, 'renderPage'],
             'dashicons-upload',
             80
@@ -26,7 +26,7 @@ class AdminPage
 
     public function enqueueScripts(string $hook): void
     {
-        if ($hook !== 'toplevel_page_ftd-importador') {
+        if ($hook !== 'toplevel_page_wp-json-importer') {
             return;
         }
 
@@ -42,23 +42,23 @@ class AdminPage
         $jsVer  = file_exists($jsFile)  ? (string) filemtime($jsFile)  : '3.0.0';
 
         wp_enqueue_style(
-            'ftd-admin-style',
+            'wpji-admin-style',
             $assetsUrl . 'admin-style.css',
             [],
             $cssVer
         );
 
         wp_enqueue_script(
-            'ftd-admin-import',
+            'wpji-admin-import',
             $assetsUrl . 'admin-import.js',
             [],
             $jsVer,
             true
         );
 
-        wp_localize_script('ftd-admin-import', 'ftdImporter', [
+        wp_localize_script('wpji-admin-import', 'wpjiImporter', [
             'ajaxUrl' => admin_url('admin-ajax.php'),
-            'nonce'   => wp_create_nonce('ftd_upload_json'),
+            'nonce'   => wp_create_nonce('wpji_upload_json'),
         ]);
     }
 

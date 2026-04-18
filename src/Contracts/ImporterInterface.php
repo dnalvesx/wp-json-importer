@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace Ftd\ImportadorObras\Contracts;
+namespace WpJsonImporter\Contracts;
 
 /**
  * Contract for row-level import logic.

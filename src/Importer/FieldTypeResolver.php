@@ -1,9 +1,9 @@
 <?php
 declare(strict_types=1);
 
-namespace Ftd\ImportadorObras\Importer;
+namespace WpJsonImporter\Importer;
 
-use Ftd\ImportadorObras\Common\Sanitizer;
+use WpJsonImporter\Common\Sanitizer;
 
 /**
  * Resolves ACF field values based on their type definition.
@@ -378,7 +378,7 @@ class FieldTypeResolver
                         'compare' => '=',
                     ],
                     [
-                        'key'     => '_ftd_external_id',
+                        'key'     => '_wpji_external_id',
                         'value'   => $item,
                         'compare' => '=',
                     ],
