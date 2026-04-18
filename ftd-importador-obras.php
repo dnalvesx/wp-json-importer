@@ -2,7 +2,7 @@
 /**
  * Plugin Name: FTD Importador Dinâmico (Enterprise)
  * Description: Importador visual JSON com mapeamento dinâmico de CPTs e ACF.
- * Version: 3.0.0
+ * Version: 3.5.1
  * Author: Engineering Team
  */
 

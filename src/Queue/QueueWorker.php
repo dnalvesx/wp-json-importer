@@ -5,7 +5,9 @@ namespace Ftd\ImportadorObras\Queue;
 
 use Ftd\ImportadorObras\Common\ImportLogger;
 use Ftd\ImportadorObras\Importer\DynamicImporter;
+use Ftd\ImportadorObras\Importer\DynamicTermImporter;
 use Ftd\ImportadorObras\Importer\FieldTypeResolver;
+use Ftd\ImportadorObras\Importer\JsonStreamReader;
 
 /**
  * Background worker that processes import jobs via WP-Cron.
@@ -40,7 +42,7 @@ class QueueWorker
     }
 
     /**
-     * Schedule an immediate cron event to start processing.
+     * Schedule a cron event as a fallback (fires if the browser closes mid-import).
      */
     public static function scheduleProcessing(): void
     {
@@ -50,7 +52,67 @@ class QueueWorker
     }
 
     /**
+     * Process exactly one chunk for a given job and return the updated job.
+     *
+     * Called directly by the AJAX handler so the browser drives progress
+     * in real time — no passive cron polling required.
+     *
+     * Uses an atomic transient lock to prevent concurrent chunk processing.
+     */
+    public function processJobChunk(string $jobId): ?ImportJob
+    {
+        $job = $this->queue->getJob($jobId);
+
+        if ($job === null || $job->isFinished()) {
+            return $job;
+        }
+
+        // Respect backoff: if the job failed and is waiting, don't process yet
+        if (!$job->canRunNow()) {
+            return $job;
+        }
+
+        // Atomic lock: only one chunk at a time per job.
+        $lockKey = 'ftd_job_lock_' . $jobId;
+        if (!$this->acquireLock($lockKey, self::TIME_LIMIT_SECONDS + 10)) {
+            return $job;
+        }
+
+        // Re-read after acquiring lock to get freshest state
+        $job = $this->queue->getJob($jobId);
+        if ($job === null || $job->isFinished() || !$job->canRunNow()) {
+            $this->releaseLock($lockKey);
+            return $job;
+        }
+
+        $job->status = ImportJob::STATUS_PROCESSING;
+        $this->queue->saveJob($job);
+
+        $logger = new ImportLogger($job->logJobId);
+
+        try {
+            $this->processChunk($job, $logger);
+        } catch (\Throwable $e) {
+            $logger->error('Erro fatal no worker', [
+                'exception'   => $e->getMessage(),
+                'file'        => $e->getFile(),
+                'line'        => $e->getLine(),
+                'retry_count' => $job->retryCount,
+                'can_retry'   => $job->canRetry(),
+            ]);
+            // failJob now applies exponential backoff and auto-retries
+            // if retryCount < MAX_RETRIES; otherwise marks as permanently failed
+            $this->queue->failJob($job);
+        } finally {
+            $this->releaseLock($lockKey);
+        }
+
+        return $this->queue->getJob($jobId);
+    }
+
+    /**
      * Main entry: pick a pending job and process one chunk.
+     * Also locks the job to prevent collision with AJAX-driven chunks.
      */
     public function processNextJob(): void
     {
@@ -58,6 +120,12 @@ class QueueWorker
 
         if ($job === null) {
             return; // Nothing to do
+        }
+
+        $lockKey = 'ftd_job_lock_' . $job->id;
+        if (!$this->acquireLock($lockKey, self::TIME_LIMIT_SECONDS + 10)) {
+            // AJAX is already processing this job — let it
+            return;
         }
 
         $logger = new ImportLogger($job->logJobId);
@@ -71,6 +139,8 @@ class QueueWorker
                 'line'      => $e->getLine(),
             ]);
             $this->queue->failJob($job);
+        } finally {
+            $this->releaseLock($lockKey);
         }
 
         // If there's more work, reschedule
@@ -90,18 +160,14 @@ class QueueWorker
             return;
         }
 
-        $fileContent = file_get_contents($job->filePath);
-        $jsonData    = json_decode($fileContent, true);
-
-        if (!is_array($jsonData)) {
-            $logger->error('JSON inválido no arquivo de importação');
-            $this->queue->failJob($job);
-            return;
-        }
-
-        // If totalRows not set yet, set it now
+        // Set totalRows on first chunk using streaming counter
         if ($job->totalRows === 0) {
-            $job->totalRows = count($jsonData);
+            $job->totalRows = JsonStreamReader::countElements($job->filePath);
+            if ($job->totalRows === 0) {
+                $logger->error('JSON inválido ou vazio no arquivo de importação');
+                $this->queue->failJob($job);
+                return;
+            }
             $this->queue->saveJob($job);
         }
 
@@ -111,31 +177,50 @@ class QueueWorker
             'total'      => $job->totalRows,
         ]);
 
-        // Build importer
+        // Build importer — branch on target type
         $resolver = new FieldTypeResolver();
-        $resolver->loadFromAcf($job->cpt);
+        $isTaxonomyImport = $job->targetType === ImportJob::TARGET_TAXONOMY;
 
-        $importer = new DynamicImporter();
-        $importer->setResolver($resolver);
-        $importer->setLogger($logger);
+        if ($isTaxonomyImport) {
+            $resolver->loadFromAcfTaxonomy($job->cpt);
 
-        // Allowlist valid mapping keys
-        $nativeFields  = ['post_title', 'post_content', 'post_excerpt', 'featured_image'];
-        $taxFields     = array_map(static fn($t) => 'tax_' . $t, get_object_taxonomies($job->cpt));
-        $allowedFields = array_merge($nativeFields, $taxFields, $resolver->getFieldNames());
-        $mapping       = array_intersect_key($job->mapping, array_flip($allowedFields));
+            $importer = new DynamicTermImporter();
+            $importer->setResolver($resolver);
+            $importer->setLogger($logger);
+
+            // Allowlist: native term fields + ACF term meta
+            $nativeFields  = ['name', 'slug', 'description', 'parent'];
+            $allowedFields = array_merge($nativeFields, $resolver->getFieldNames());
+        } else {
+            $resolver->loadFromAcf($job->cpt);
+
+            $importer = new DynamicImporter();
+            $importer->setResolver($resolver);
+            $importer->setLogger($logger);
+
+            // Allowlist: native post fields + taxonomies + ACF post meta
+            $nativeFields  = ['post_title', 'post_content', 'post_excerpt', 'featured_image'];
+            $taxFields     = array_map(static fn($t) => 'tax_' . $t, get_object_taxonomies($job->cpt));
+            $allowedFields = array_merge($nativeFields, $taxFields, $resolver->getFieldNames());
+        }
+
+        $mapping = array_intersect_key($job->mapping, array_flip($allowedFields));
 
         $startTime   = microtime(true);
         $memoryLimit = $this->getMemoryLimitBytes();
         $offset      = $job->processedRows;
-        $chunkEnd    = min($offset + $job->chunkSize, count($jsonData));
         $processed   = 0;
         $created     = 0;
         $updated     = 0;
         $errors      = 0;
 
-        // Batch pre-load upsert IDs for the whole chunk — eliminates N+1 queries
-        $chunkRows     = array_slice($jsonData, $offset, $chunkEnd - $offset);
+        // Pre-load chunk rows for upsert cache priming.
+        // Memory usage: O(chunkSize) — bounded, not O(file size).
+        $chunkRows = [];
+        foreach (JsonStreamReader::stream($job->filePath, $offset, $job->chunkSize) as $row) {
+            $chunkRows[] = $row;
+        }
+
         $jsonUpsertKey = $mapping[$job->upsertKey] ?? null;
         $upsertValues  = $jsonUpsertKey
             ? array_filter(array_column($chunkRows, $jsonUpsertKey))
@@ -145,7 +230,9 @@ class QueueWorker
         wp_suspend_cache_addition(true);
         wp_defer_term_counting(true);
 
-        for ($i = $offset; $i < $chunkEnd; $i++) {
+        foreach ($chunkRows as $localIdx => $row) {
+            $globalIdx = $offset + $localIdx;
+
             // Time guard
             if ((microtime(true) - $startTime) > self::TIME_LIMIT_SECONDS) {
                 $logger->warning('Tempo limite do chunk atingido, reagendando', [
@@ -163,7 +250,6 @@ class QueueWorker
                 break;
             }
 
-            $row = $jsonData[$i] ?? null;
             if (!is_array($row)) {
                 $processed++;
                 continue;
@@ -181,8 +267,8 @@ class QueueWorker
                 }
             } catch (\Throwable $e) {
                 $errors++;
-                $errorMsg = sprintf('Linha %d: %s', $i + 1, $e->getMessage());
-                $logger->error($errorMsg, ['row_index' => $i]);
+                $errorMsg = sprintf('Linha %d: %s', $globalIdx + 1, $e->getMessage());
+                $logger->error($errorMsg, ['row_index' => $globalIdx]);
 
                 // Keep last 20 errors for quick display
                 $job->recentErrors[] = $errorMsg;
@@ -257,5 +343,47 @@ class QueueWorker
             'K' => $value * 1024,
             default => $value,
         };
+    }
+
+    /**
+     * Acquire an atomic lock using wp_options INSERT IGNORE.
+     * Returns true if the lock was acquired, false if already held.
+     */
+    private function acquireLock(string $lockKey, int $ttlSeconds): bool
+    {
+        global $wpdb;
+
+        $expiration = time() + $ttlSeconds;
+
+        // Try to insert lock row — INSERT IGNORE is atomic
+        // If the row already exists, affected_rows = 0
+        $inserted = $wpdb->query($wpdb->prepare(
+            "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload)
+             VALUES (%s, %s, 'no')",
+            '_transient_' . $lockKey,
+            (string) $expiration
+        ));
+
+        if ($inserted) {
+            return true; // We got the lock
+        }
+
+        // Row exists — check if the lock has expired
+        $existingExpiration = (int) get_option('_transient_' . $lockKey, 0);
+        if ($existingExpiration > 0 && $existingExpiration < time()) {
+            // Expired lock — force release and retry once
+            $this->releaseLock($lockKey);
+            return $this->acquireLock($lockKey, $ttlSeconds);
+        }
+
+        return false; // Lock held by another process
+    }
+
+    /**
+     * Release a previously acquired lock.
+     */
+    private function releaseLock(string $lockKey): void
+    {
+        delete_option('_transient_' . $lockKey);
     }
 }

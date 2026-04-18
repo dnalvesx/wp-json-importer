@@ -1,29 +1,45 @@
 /**
- * FTD Importador — Admin Import JS (v3.0)
+ * FTD Importador — Admin Import JS (v3.1)
  *
- * Two-step import flow with async queue + progress polling.
+ * - Two-step import flow (upload+map → execute)
+ * - Async queue with browser-driven chunk loop
+ * - Auto-detection and resume of in-progress imports on page load
+ * - ETA calculation, status indicators, beforeunload warning
+ *
  * Uses ftdImporter global (localized via wp_localize_script).
  */
 (function () {
     'use strict';
 
     document.addEventListener('DOMContentLoaded', function () {
-        const setupForm = document.getElementById('ftd-import-setup');
-        const executeForm = document.getElementById('ftd-execute-import');
+        const setupForm        = document.getElementById('ftd-import-setup');
+        const executeForm      = document.getElementById('ftd-execute-import');
         const mappingContainer = document.getElementById('ftd-mapping-container');
-        const tableBody = document.getElementById('ftd-mapping-table-body');
-        const upsertSelect = document.getElementById('upsert_key');
-        const spinner = document.getElementById('ftd-spinner');
-        const btnCarregar = document.getElementById('btn-carregar');
-        const btnProcessar = document.getElementById('btn-processar');
-        const resultBox = document.getElementById('ftd-result-box');
-        const progressContainer = document.getElementById('ftd-progress-container');
-        const progressBar = document.getElementById('ftd-progress-bar');
-        const progressText = document.getElementById('ftd-progress-text');
+        const tableBody        = document.getElementById('ftd-mapping-table-body');
+        const upsertSelect     = document.getElementById('upsert_key');
+        const spinner          = document.getElementById('ftd-spinner');
+        const btnCarregar      = document.getElementById('btn-carregar');
+        const btnProcessar     = document.getElementById('btn-processar');
+        const resultBox        = document.getElementById('ftd-result-box');
+        const progressContainer= document.getElementById('ftd-progress-container');
+        const progressBar      = document.getElementById('ftd-progress-bar');
+        const progressText     = document.getElementById('ftd-progress-text');
+        const progressSpinner  = document.getElementById('ftd-progress-spinner');
+        const progressStatus   = document.getElementById('ftd-progress-status');
+        const progressRows     = document.getElementById('ftd-progress-rows');
+        const progressEta      = document.getElementById('ftd-progress-eta');
+        const backgroundNotice = document.getElementById('ftd-background-notice');
         const historyContainer = document.getElementById('ftd-history-container');
+        const resumeBanner     = document.getElementById('ftd-resume-banner');
+        const resumeBtn        = document.getElementById('ftd-resume-btn');
+        const resumeTitle      = document.getElementById('ftd-resume-title');
+        const resumeSubtitle   = document.getElementById('ftd-resume-subtitle');
 
-        let selectedCpt = '';
-        let pollTimer = null;
+        let selectedCpt        = '';
+        let chunkLoopActive    = false;
+        let activeJobId        = null;
+        let etaSamples         = []; // {time, processed} for sliding-window ETA
+        let beforeUnloadBound  = false;
 
         // --- Helpers ---
 
@@ -33,16 +49,11 @@
 
         function getTypeBadgeClass(type) {
             const map = {
-                text: 'ftd-type-text',
-                number: 'ftd-type-number',
-                url: 'ftd-type-url',
-                wysiwyg: 'ftd-type-wysiwyg',
-                taxonomy: 'ftd-type-taxonomy',
+                text: 'ftd-type-text', number: 'ftd-type-number', url: 'ftd-type-url',
+                wysiwyg: 'ftd-type-wysiwyg', taxonomy: 'ftd-type-taxonomy',
                 acfe_taxonomy_terms: 'ftd-type-acfe_taxonomy_terms',
-                image: 'ftd-type-image',
-                gallery: 'ftd-type-gallery',
-                relationship: 'ftd-type-relationship',
-                tab: 'ftd-type-tab',
+                image: 'ftd-type-image', gallery: 'ftd-type-gallery',
+                relationship: 'ftd-type-relationship', tab: 'ftd-type-tab',
             };
             return map[type] || 'ftd-type-text';
         }
@@ -74,11 +85,23 @@
         function formatDate(isoStr) {
             if (!isoStr) return '—';
             try {
-                const d = new Date(isoStr);
-                return d.toLocaleString('pt-BR');
+                return new Date(isoStr).toLocaleString('pt-BR');
             } catch (e) {
                 return isoStr;
             }
+        }
+
+        function formatDuration(seconds) {
+            if (!isFinite(seconds) || seconds <= 0) return '';
+            if (seconds < 60) return Math.ceil(seconds) + 's';
+            if (seconds < 3600) {
+                const m = Math.floor(seconds / 60);
+                const s = Math.ceil(seconds % 60);
+                return s > 0 ? `${m}min ${s}s` : `${m}min`;
+            }
+            const h = Math.floor(seconds / 3600);
+            const m = Math.ceil((seconds % 3600) / 60);
+            return `${h}h ${m}min`;
         }
 
         async function ajaxPost(action, data) {
@@ -92,80 +115,247 @@
             return resp.json();
         }
 
-        // --- Progress tracking ---
+        // --- Active-import detection & resume ---
+
+        async function checkForActiveImport() {
+            try {
+                const result = await ajaxPost('ftd_get_import_history', {});
+                if (!result.success || !result.data.history) return null;
+
+                // Find the newest job that is still pending or processing
+                const active = result.data.history.find(j =>
+                    j.status === 'pending' || j.status === 'processing'
+                );
+                return active || null;
+            } catch (err) {
+                console.error('Failed to check for active import:', err);
+                return null;
+            }
+        }
+
+        function showResumeBanner(job) {
+            if (!resumeBanner) return;
+
+            const pct = job.progress || 0;
+            resumeTitle.textContent = `Importação em andamento — ${pct}% concluído`;
+            resumeSubtitle.textContent =
+                `${job.processed_rows} de ${job.total_rows} linhas processadas no CPT "${job.cpt}". ` +
+                `Clique para reconectar e acompanhar em tempo real.`;
+            resumeBanner.style.display = 'block';
+
+            resumeBtn.onclick = function () {
+                resumeBanner.style.display = 'none';
+                attachToJob(job.job_id);
+            };
+        }
+
+        function attachToJob(jobId) {
+            // Reattach the chunk loop to a job already in progress.
+            // The atomic lock on the server prevents this from colliding
+            // with a cron worker or another browser tab.
+            activeJobId = jobId;
+            etaSamples  = [];
+            showProgress();
+            setProgressStatus('processing', 'Retomando…');
+            bindBeforeUnload();
+            startChunkLoop(jobId);
+        }
+
+        // --- beforeunload warning ---
+
+        function beforeUnloadHandler(e) {
+            const msg = 'Há uma importação em andamento. Sair desta página interrompe o acompanhamento em tempo real (o processamento continua em segundo plano).';
+            e.preventDefault();
+            e.returnValue = msg;
+            return msg;
+        }
+
+        function bindBeforeUnload() {
+            if (!beforeUnloadBound) {
+                window.addEventListener('beforeunload', beforeUnloadHandler);
+                beforeUnloadBound = true;
+            }
+        }
+
+        function unbindBeforeUnload() {
+            if (beforeUnloadBound) {
+                window.removeEventListener('beforeunload', beforeUnloadHandler);
+                beforeUnloadBound = false;
+            }
+        }
+
+        // --- Progress UI ---
+
+        function setProgressStatus(level, label) {
+            if (!progressStatus) return;
+            progressStatus.className = 'ftd-progress-status ' + level;
+            progressStatus.textContent = label;
+            if (progressSpinner) {
+                progressSpinner.classList.toggle('hidden',
+                    level === 'completed' || level === 'failed' || level === 'idle');
+            }
+            if (progressBar) {
+                progressBar.classList.toggle('processing',
+                    level !== 'completed' && level !== 'failed' && level !== 'idle');
+            }
+        }
 
         function showProgress() {
             progressContainer.style.display = 'block';
-            updateProgressUI(0, 0, 0, 0, 0);
+            backgroundNotice.classList.add('visible');
         }
 
-        function updateProgressUI(percent, processed, created, updated, errors) {
-            progressBar.style.width = percent + '%';
-            progressText.textContent = percent + '% (' + processed + ' linhas)';
+        function updateProgressUI(d) {
+            const pct       = d.progress || 0;
+            const processed = d.processed_rows || 0;
+            const total     = d.total_rows || 0;
 
+            progressBar.style.width = pct + '%';
+            progressText.textContent = pct.toFixed(1) + '%';
+
+            progressRows.innerHTML = '';
+            const strong = document.createElement('strong');
+            strong.appendChild(safeText(processed.toLocaleString('pt-BR')));
+            progressRows.appendChild(strong);
+            progressRows.appendChild(safeText(' de ' + total.toLocaleString('pt-BR') + ' linhas'));
+
+            // ETA via sliding window over last ~10 samples
+            updateEta(processed, total);
+
+            // Status pill text reflects current state
+            if (!d.is_finished) {
+                setProgressStatus('processing', `Processando — ${pct.toFixed(1)}%`);
+            }
+
+            // Counters
             const els = {
                 created: document.getElementById('ftd-stat-created'),
                 updated: document.getElementById('ftd-stat-updated'),
-                errors: document.getElementById('ftd-stat-errors'),
+                errors:  document.getElementById('ftd-stat-errors'),
             };
-            if (els.created) els.created.textContent = created;
-            if (els.updated) els.updated.textContent = updated;
-            if (els.errors) els.errors.textContent = errors;
+            if (els.created) els.created.textContent = (d.created_count || 0).toLocaleString('pt-BR');
+            if (els.updated) els.updated.textContent = (d.updated_count || 0).toLocaleString('pt-BR');
+            if (els.errors)  els.errors.textContent  = (d.error_count || 0).toLocaleString('pt-BR');
         }
 
-        function startPolling(jobId) {
-            if (pollTimer) clearInterval(pollTimer);
+        function updateEta(processed, total) {
+            const now = Date.now();
+            etaSamples.push({ time: now, processed });
+            if (etaSamples.length > 10) etaSamples.shift();
 
-            pollTimer = setInterval(async function () {
-                try {
-                    const result = await ajaxPost('ftd_check_import_status', { job_id: jobId });
+            if (etaSamples.length < 2 || total <= processed) {
+                progressEta.textContent = '';
+                return;
+            }
 
-                    if (!result.success) {
-                        clearInterval(pollTimer);
-                        showResult('❌ Erro ao verificar status: ' + (result.data || ''), 'error');
-                        return;
-                    }
+            const first = etaSamples[0];
+            const last  = etaSamples[etaSamples.length - 1];
+            const dt    = (last.time - first.time) / 1000; // seconds
+            const dRows = last.processed - first.processed;
 
-                    const d = result.data;
-                    updateProgressUI(d.progress, d.processed_rows, d.created_count, d.updated_count, d.error_count);
+            if (dt <= 0 || dRows <= 0) {
+                progressEta.textContent = '';
+                return;
+            }
 
-                    // Show errors if any
-                    if (d.recent_errors && d.recent_errors.length > 0) {
-                        const errorList = document.getElementById('ftd-error-list');
-                        if (errorList) {
-                            errorList.innerHTML = '';
-                            d.recent_errors.forEach(function (err) {
-                                const li = document.createElement('li');
-                                li.appendChild(safeText(err));
-                                errorList.appendChild(li);
-                            });
-                            errorList.parentElement.style.display = 'block';
-                        }
-                    }
+            const rate      = dRows / dt; // rows/sec
+            const remaining = total - processed;
+            const etaSec    = remaining / rate;
 
-                    if (d.is_finished) {
-                        clearInterval(pollTimer);
-                        pollTimer = null;
+            progressEta.textContent = `~${formatDuration(etaSec)} restante (${rate.toFixed(1)} linhas/s)`;
+        }
 
-                        if (d.status === 'completed') {
-                            let msg = '✅ Importação concluída!\n';
-                            msg += d.created_count + ' criados, ' + d.updated_count + ' atualizados';
-                            if (d.error_count > 0) {
-                                msg += ', ' + d.error_count + ' erros';
-                            }
-                            showResult(msg, 'success');
-                        } else {
-                            showResult('❌ Importação falhou. Verifique os erros abaixo.', 'error');
-                        }
+        function startChunkLoop(jobId) {
+            chunkLoopActive = true;
+            activeJobId = jobId;
+            btnProcessar.textContent = 'Importando…';
+            btnProcessar.disabled = true;
+            bindBeforeUnload();
+            processNextChunk(jobId);
+        }
 
-                        btnProcessar.disabled = false;
-                        btnProcessar.textContent = 'Processar Importação';
-                        loadHistory();
-                    }
-                } catch (err) {
-                    console.error('Polling error:', err);
+        async function processNextChunk(jobId) {
+            if (!chunkLoopActive) return;
+
+            try {
+                const result = await ajaxPost('ftd_process_chunk', { job_id: jobId });
+
+                if (!result.success) {
+                    chunkLoopActive = false;
+                    unbindBeforeUnload();
+                    const errMsg = typeof result.data === 'string'
+                        ? result.data
+                        : (result.data?.message ?? JSON.stringify(result.data));
+                    setProgressStatus('failed', 'Erro');
+                    showResult('❌ Erro no chunk: ' + errMsg, 'error');
+                    btnProcessar.disabled = false;
+                    btnProcessar.textContent = 'Processar Importação';
+                    return;
                 }
-            }, 2000);
+
+                const d = result.data;
+                updateProgressUI(d);
+
+                // Show row errors if any
+                if (d.recent_errors && d.recent_errors.length > 0) {
+                    const errorList = document.getElementById('ftd-error-list');
+                    if (errorList) {
+                        errorList.innerHTML = '';
+                        d.recent_errors.forEach(function (err) {
+                            const li = document.createElement('li');
+                            li.appendChild(safeText(err));
+                            errorList.appendChild(li);
+                        });
+                        errorList.parentElement.style.display = 'block';
+                    }
+                }
+
+                if (d.is_finished) {
+                    chunkLoopActive = false;
+                    unbindBeforeUnload();
+                    backgroundNotice.classList.remove('visible');
+
+                    if (d.status === 'completed') {
+                        setProgressStatus('completed', 'Concluído');
+                        let msg = '✅ Importação concluída! ';
+                        msg += d.created_count + ' criados, ' + d.updated_count + ' atualizados';
+                        if (d.error_count > 0) {
+                            msg += ', ' + d.error_count + ' erros';
+                        }
+                        showResult(msg, 'success');
+                    } else {
+                        var retryNote = (d.retry_count >= d.max_retries)
+                            ? ' Máximo de ' + d.max_retries + ' tentativas atingido.'
+                            : '';
+                        setProgressStatus('failed', 'Falhou');
+                        showResult('Importação falhou.' + retryNote + ' Verifique os erros abaixo.', 'error');
+                    }
+
+                    btnProcessar.disabled = false;
+                    btnProcessar.textContent = 'Processar Importação';
+                    activeJobId = null;
+                    loadHistory();
+                } else if (d.backoff_remaining && d.status === 'pending') {
+                    // Job is in backoff (failed a chunk, auto-retrying after delay)
+                    var retryInfo = 'Tentativa ' + d.retry_count + ' de ' + d.max_retries;
+                    setProgressStatus('processing',
+                        'Aguardando retry automático em ' + d.backoff_remaining + ' (' + retryInfo + ')'
+                    );
+                    // Poll every 10s until backoff expires
+                    setTimeout(function() { processNextChunk(jobId); }, 10000);
+                } else {
+                    // Yield briefly to keep UI responsive, then continue
+                    setTimeout(() => processNextChunk(jobId), 50);
+                }
+            } catch (err) {
+                console.error('Chunk loop error:', err);
+                chunkLoopActive = false;
+                unbindBeforeUnload();
+                setProgressStatus('failed', 'Erro de rede');
+                showResult('Falha de comunicação durante a importação. O processamento pode continuar em segundo plano via cron — recarregue a página em alguns minutos.', 'error');
+                btnProcessar.disabled = false;
+                btnProcessar.textContent = 'Processar Importação';
+            }
         }
 
         // --- History ---
@@ -188,18 +378,18 @@
                     td.appendChild(safeText('Nenhuma importação realizada ainda.'));
                     tr.appendChild(td);
                     tbody.appendChild(tr);
+                    historyContainer.style.display = 'block';
                     return;
                 }
 
                 result.data.history.forEach(function (job) {
                     const tr = document.createElement('tr');
 
-                    // CPT
                     const tdCpt = document.createElement('td');
-                    tdCpt.appendChild(safeText(job.cpt));
+                    const typePrefix = job.target_type === 'taxonomy' ? 'tax: ' : '';
+                    tdCpt.appendChild(safeText(typePrefix + job.cpt));
                     tr.appendChild(tdCpt);
 
-                    // Status
                     const tdStatus = document.createElement('td');
                     const badge = document.createElement('span');
                     badge.className = 'ftd-status-badge ftd-status-' + job.status;
@@ -207,34 +397,56 @@
                     tdStatus.appendChild(badge);
                     tr.appendChild(tdStatus);
 
-                    // Progress
                     const tdProgress = document.createElement('td');
-                    tdProgress.appendChild(safeText(job.processed_rows + '/' + job.total_rows));
+                    tdProgress.appendChild(safeText(
+                        job.processed_rows + '/' + job.total_rows +
+                        ' (' + job.progress + '%)'
+                    ));
                     tr.appendChild(tdProgress);
 
-                    // Results
                     const tdResults = document.createElement('td');
-                    tdResults.appendChild(safeText(
-                        job.created_count + ' criados, ' + job.updated_count + ' atualizados' +
-                        (job.error_count > 0 ? ', ' + job.error_count + ' erros' : '')
-                    ));
+                    var resultText = job.created_count + ' criados, ' + job.updated_count + ' atualizados';
+                    if (job.error_count > 0) resultText += ', ' + job.error_count + ' erros';
+                    if (job.retry_count > 0) resultText += ' (retry ' + job.retry_count + '/' + job.max_retries + ')';
+                    if (job.backoff_remaining) resultText += ' — aguardando ' + job.backoff_remaining;
+                    tdResults.appendChild(safeText(resultText));
                     tr.appendChild(tdResults);
 
-                    // Date
                     const tdDate = document.createElement('td');
                     tdDate.appendChild(safeText(formatDate(job.created_at)));
                     tr.appendChild(tdDate);
 
-                    // Actions
                     const tdActions = document.createElement('td');
                     if (job.status === 'failed') {
-                        const retryBtn = document.createElement('button');
-                        retryBtn.className = 'button button-small';
-                        retryBtn.appendChild(safeText('Retry'));
-                        retryBtn.addEventListener('click', function () {
-                            retryImport(job.job_id);
-                        });
-                        tdActions.appendChild(retryBtn);
+                        if (job.can_retry || job.retry_count >= job.max_retries) {
+                            const retryBtn = document.createElement('button');
+                            retryBtn.className = 'button button-small';
+                            retryBtn.appendChild(safeText('Continuar'));
+                            retryBtn.title = 'Retomar do ponto de falha (' + job.retry_count + '/' + job.max_retries + ' retries)';
+                            retryBtn.addEventListener('click', () => retryImport(job.job_id, 'resume'));
+                            tdActions.appendChild(retryBtn);
+
+                            const restartBtn = document.createElement('button');
+                            restartBtn.className = 'button button-small';
+                            restartBtn.style.marginLeft = '4px';
+                            restartBtn.appendChild(safeText('Reiniciar'));
+                            restartBtn.title = 'Zerar contadores e reprocessar tudo (reseta retries)';
+                            restartBtn.addEventListener('click', () => retryImport(job.job_id, 'restart'));
+                            tdActions.appendChild(restartBtn);
+                        }
+                    } else if (job.status === 'pending' && job.backoff_remaining) {
+                        const waitLabel = document.createElement('span');
+                        waitLabel.style.color = '#b06000';
+                        waitLabel.style.fontSize = '12px';
+                        waitLabel.appendChild(safeText('retry em ' + job.backoff_remaining));
+                        tdActions.appendChild(waitLabel);
+                    } else if (job.status === 'pending' || job.status === 'processing') {
+                        // No action button — the top banner already lets the user reconnect
+                        const muted = document.createElement('span');
+                        muted.style.color = '#999';
+                        muted.style.fontSize = '12px';
+                        muted.appendChild(safeText('em andamento'));
+                        tdActions.appendChild(muted);
                     }
                     tr.appendChild(tdActions);
 
@@ -247,13 +459,12 @@
             }
         }
 
-        async function retryImport(jobId) {
+        async function retryImport(jobId, mode) {
             try {
-                const result = await ajaxPost('ftd_retry_import', { job_id: jobId });
+                const result = await ajaxPost('ftd_retry_import', { job_id: jobId, mode: mode || 'resume' });
                 if (result.success) {
-                    showResult('🔄 Importação reagendada para reprocessamento.', 'info');
-                    showProgress();
-                    startPolling(jobId);
+                    showResult('Importação reagendada (' + (mode === 'restart' ? 'reiniciada' : 'continuando') + ').', 'info');
+                    attachToJob(jobId);
                     loadHistory();
                 } else {
                     alert('Erro: ' + (result.data || 'Falha ao reagendar'));
@@ -262,6 +473,31 @@
                 alert('Erro de comunicação ao tentar retry.');
             }
         }
+
+        async function clearHistory() {
+            if (!confirm('Remover todo o histórico de importações? Importações em andamento serão preservadas.')) {
+                return;
+            }
+            const btn = document.getElementById('ftd-clear-history-btn');
+            if (btn) { btn.disabled = true; btn.textContent = 'Limpando…'; }
+
+            try {
+                const result = await ajaxPost('ftd_clear_history', {});
+                if (result.success) {
+                    showResult(result.data.message, 'info');
+                    loadHistory();
+                } else {
+                    alert('Erro: ' + (result.data || 'Falha ao limpar histórico.'));
+                }
+            } catch (err) {
+                alert('Erro de comunicação ao limpar histórico.');
+            } finally {
+                if (btn) { btn.disabled = false; btn.textContent = 'Limpar histórico'; }
+            }
+        }
+
+        const clearBtn = document.getElementById('ftd-clear-history-btn');
+        if (clearBtn) clearBtn.addEventListener('click', clearHistory);
 
         // --- STEP 1: Upload & prepare mapping ---
         if (setupForm) {
@@ -291,7 +527,6 @@
                     const wpFields = result.data.wp_fields;
                     const jsonKeys = result.data.json_keys;
 
-                    // Row count info
                     const rowCountInfo = document.getElementById('ftd-row-count');
                     if (rowCountInfo && result.data.row_count) {
                         rowCountInfo.textContent = result.data.row_count + ' linhas encontradas no arquivo.';
@@ -363,8 +598,9 @@
                 e.preventDefault();
 
                 btnProcessar.disabled = true;
-                btnProcessar.textContent = 'Enfileirando...';
+                btnProcessar.textContent = 'Enfileirando…';
                 resultBox.style.display = 'none';
+                etaSamples = [];
 
                 const mappingData = {};
                 const selects = this.querySelectorAll('select[name^="mapping["]');
@@ -387,10 +623,10 @@
                     });
 
                     if (result.success) {
-                        showResult('🚀 ' + result.data.message, 'info');
-                        btnProcessar.textContent = 'Importando...';
+                        showResult(result.data.message, 'info');
                         showProgress();
-                        startPolling(result.data.job_id);
+                        setProgressStatus('processing', 'Iniciando…');
+                        startChunkLoop(result.data.job_id);
                     } else {
                         const errMsg = typeof result.data === 'string'
                             ? result.data
@@ -408,7 +644,13 @@
             });
         }
 
-        // Load history on page load
-        loadHistory();
+        // --- Initial page load: detect active import & load history ---
+        (async function init() {
+            const activeJob = await checkForActiveImport();
+            if (activeJob) {
+                showResumeBanner(activeJob);
+            }
+            loadHistory();
+        })();
     });
 })();

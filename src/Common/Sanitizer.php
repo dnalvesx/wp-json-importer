@@ -67,9 +67,18 @@ class Sanitizer
     /**
      * Download an image from a URL and attach it to a post.
      *
+     * Features:
+     *  - URL deduplication: if the same URL was already sideloaded, reuses
+     *    the existing attachment instead of downloading again.
+     *  - Placeholder detection: rejects tiny fallback images (< 15KB)
+     *    that are commonly returned when the real image is missing on the
+     *    source server.
+     *  - Source tracking: stores the original URL as `_ftd_source_url`
+     *    post meta on the attachment for auditing and dedup.
+     *
      * @param string $url    The image URL to sideload
      * @param int    $postId The post to attach the image to
-     * @return int           The attachment ID, or 0 on failure
+     * @return int           The attachment ID, or 0 on failure/skip
      */
     public static function sideloadImage(string $url, int $postId): int
     {
@@ -81,7 +90,14 @@ class Sanitizer
             return 0;
         }
 
-        // Require WP media functions
+        // ── 1. Dedup: check if this exact URL was already sideloaded ──
+        $normalizedUrl = self::normalizeImageUrl($url);
+        $existing = self::findAttachmentBySourceUrl($normalizedUrl);
+        if ($existing > 0) {
+            return $existing;
+        }
+
+        // ── 2. Sideload ──
         if (!function_exists('media_sideload_image')) {
             require_once ABSPATH . 'wp-admin/includes/media.php';
             require_once ABSPATH . 'wp-admin/includes/file.php';
@@ -94,7 +110,78 @@ class Sanitizer
             return 0;
         }
 
-        return (int) $attachmentId;
+        $attachmentId = (int) $attachmentId;
+
+        // ── 3. Placeholder detection: reject tiny fallback images ──
+        $filePath = get_attached_file($attachmentId);
+        if ($filePath && file_exists($filePath)) {
+            $fileSize = filesize($filePath);
+
+            // Images under 15 KB are almost certainly server-generated
+            // fallback/placeholder images (typically 800×600 at ~10 KB).
+            // Real book covers, banners etc. are always much larger.
+            if ($fileSize !== false && $fileSize < 15 * 1024) {
+                // Delete the attachment and its file — it's a placeholder
+                wp_delete_attachment($attachmentId, true);
+                return 0;
+            }
+        }
+
+        // ── 4. Store source URL for future dedup ──
+        update_post_meta($attachmentId, '_ftd_source_url', $normalizedUrl);
+
+        return $attachmentId;
+    }
+
+    /**
+     * Find an existing attachment that was previously sideloaded from
+     * the given URL (tracked via _ftd_source_url meta).
+     */
+    private static function findAttachmentBySourceUrl(string $normalizedUrl): int
+    {
+        global $wpdb;
+
+        $id = $wpdb->get_var($wpdb->prepare(
+            "SELECT post_id FROM {$wpdb->postmeta}
+              WHERE meta_key = '_ftd_source_url'
+                AND meta_value = %s
+              LIMIT 1",
+            $normalizedUrl
+        ));
+
+        if ($id === null) {
+            return 0;
+        }
+
+        // Verify the attachment still exists (could have been manually deleted)
+        $postExists = $wpdb->get_var($wpdb->prepare(
+            "SELECT ID FROM {$wpdb->posts}
+              WHERE ID = %d AND post_type = 'attachment'
+              LIMIT 1",
+            (int) $id
+        ));
+
+        return $postExists ? (int) $id : 0;
+    }
+
+    /**
+     * Normalize an image URL for dedup comparison.
+     * Strips query strings (cache busters, tokens), lowercases scheme+host,
+     * and ensures a consistent trailing state.
+     */
+    private static function normalizeImageUrl(string $url): string
+    {
+        $parsed = parse_url($url);
+        if (!$parsed || !isset($parsed['host'])) {
+            return $url;
+        }
+
+        // Rebuild without query string and fragment
+        $normalized = strtolower($parsed['scheme'] ?? 'https') . '://'
+            . strtolower($parsed['host'])
+            . ($parsed['path'] ?? '/');
+
+        return $normalized;
     }
 
     /**

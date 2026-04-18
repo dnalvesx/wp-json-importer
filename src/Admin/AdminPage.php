@@ -30,21 +30,29 @@ class AdminPage
             return;
         }
 
-        $assetsDir = plugin_dir_url(dirname(__DIR__)) . 'src/Admin/assets/';
-        $version   = '3.0.0';
+        $assetsUrl  = plugin_dir_url(dirname(__DIR__)) . 'src/Admin/assets/';
+        $assetsPath = plugin_dir_path(dirname(__DIR__)) . 'src/Admin/assets/';
+
+        // Use filemtime for cache-busting; fall back to plugin version
+        // when the file is missing (defensive — should never happen in prod).
+        $cssFile = $assetsPath . 'admin-style.css';
+        $jsFile  = $assetsPath . 'admin-import.js';
+
+        $cssVer = file_exists($cssFile) ? (string) filemtime($cssFile) : '3.0.0';
+        $jsVer  = file_exists($jsFile)  ? (string) filemtime($jsFile)  : '3.0.0';
 
         wp_enqueue_style(
             'ftd-admin-style',
-            $assetsDir . 'admin-style.css',
+            $assetsUrl . 'admin-style.css',
             [],
-            $version
+            $cssVer
         );
 
         wp_enqueue_script(
             'ftd-admin-import',
-            $assetsDir . 'admin-import.js',
+            $assetsUrl . 'admin-import.js',
             [],
-            $version,
+            $jsVer,
             true
         );
 

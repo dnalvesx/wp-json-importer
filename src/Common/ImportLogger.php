@@ -25,7 +25,15 @@ class ImportLogger implements LoggerInterface
     public function __construct(string $jobId = '')
     {
         $uploadDir = wp_upload_dir();
-        $this->logDir = trailingslashit($uploadDir['basedir']) . 'ftd-logs';
+        // Use private subdirectory at the upload basedir level.
+        // Better: use WP_CONTENT_DIR/private/ftd-logs (outside uploads URL)
+        // when WP_CONTENT_DIR is writable, else fall back to uploads with hardening.
+        $privateDir = WP_CONTENT_DIR . '/private/ftd-logs';
+        if (wp_mkdir_p($privateDir) && is_writable($privateDir)) {
+            $this->logDir = $privateDir;
+        } else {
+            $this->logDir = trailingslashit($uploadDir['basedir']) . 'ftd-logs';
+        }
         $this->jobId = $jobId ?: wp_generate_uuid4();
 
         $this->ensureLogDirectory();
@@ -92,8 +100,12 @@ class ImportLogger implements LoggerInterface
      */
     public static function readLog(string $jobId): array
     {
-        $uploadDir = wp_upload_dir();
-        $logFile = trailingslashit($uploadDir['basedir']) . 'ftd-logs/' . sanitize_file_name($jobId) . '.jsonl';
+        $privateDir = WP_CONTENT_DIR . '/private/ftd-logs';
+        $uploadDir  = wp_upload_dir();
+        $logDir = is_dir($privateDir)
+            ? $privateDir
+            : trailingslashit($uploadDir['basedir']) . 'ftd-logs';
+        $logFile = $logDir . '/' . sanitize_file_name($jobId) . '.jsonl';
 
         if (!file_exists($logFile)) {
             return [];
@@ -118,8 +130,11 @@ class ImportLogger implements LoggerInterface
      */
     public static function listLogs(): array
     {
-        $uploadDir = wp_upload_dir();
-        $logDir = trailingslashit($uploadDir['basedir']) . 'ftd-logs';
+        $privateDir = WP_CONTENT_DIR . '/private/ftd-logs';
+        $uploadDir  = wp_upload_dir();
+        $logDir = is_dir($privateDir)
+            ? $privateDir
+            : trailingslashit($uploadDir['basedir']) . 'ftd-logs';
 
         if (!is_dir($logDir)) {
             return [];
@@ -186,15 +201,35 @@ class ImportLogger implements LoggerInterface
             wp_mkdir_p($this->logDir);
         }
 
-        // Protect log directory from public access
+        // Restrictive permissions on the directory itself
+        @chmod($this->logDir, 0700);
+
+        // Apache: Deny from all
         $htaccess = $this->logDir . '/.htaccess';
         if (!file_exists($htaccess)) {
-            file_put_contents($htaccess, "Deny from all\n");
+            file_put_contents(
+                $htaccess,
+                "# Apache 2.2\nDeny from all\n\n# Apache 2.4\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n"
+            );
         }
 
+        // IIS: web.config with deny
+        $webConfig = $this->logDir . '/web.config';
+        if (!file_exists($webConfig)) {
+            file_put_contents(
+                $webConfig,
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration>\n  <system.webServer>\n    <authorization>\n      <deny users=\"*\" />\n    </authorization>\n  </system.webServer>\n</configuration>\n"
+            );
+        }
+
+        // PHP fallback for any server (Nginx etc.) — the .jsonl extension
+        // alone is enough to bypass .htaccess on Nginx, so an index.php
+        // is not sufficient. The real protection is that we now write to
+        // WP_CONTENT_DIR/private/ftd-logs which is NOT under uploads/
+        // and therefore not directly URL-routable in default configs.
         $indexFile = $this->logDir . '/index.php';
         if (!file_exists($indexFile)) {
-            file_put_contents($indexFile, "<?php // Silence is golden.\n");
+            file_put_contents($indexFile, "<?php\nhttp_response_code(403);\nexit('Forbidden');\n");
         }
     }
 }

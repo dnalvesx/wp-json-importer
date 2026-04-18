@@ -60,6 +60,50 @@
     display: none;
     margin-top: 20px;
 }
+
+/* Header row: title + status pill */
+.ftd-progress-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+}
+.ftd-progress-header h4 {
+    margin: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+}
+.ftd-progress-status {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 12px;
+    background: #e8f0fe;
+    color: #1a73e8;
+}
+.ftd-progress-status.completed { background: #e6f4ea; color: #137333; }
+.ftd-progress-status.failed    { background: #fce8e6; color: #d93025; }
+.ftd-progress-status.idle      { background: #f1f3f4; color: #5f6368; }
+
+/* Inline header spinner */
+.ftd-progress-spinner {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    border: 2px solid rgba(26, 115, 232, 0.25);
+    border-top-color: #1a73e8;
+    border-radius: 50%;
+    animation: ftd-spin 0.8s linear infinite;
+    flex-shrink: 0;
+}
+.ftd-progress-spinner.hidden { display: none; }
+@keyframes ftd-spin {
+    to { transform: rotate(360deg); }
+}
+
 .ftd-progress-bar-wrap {
     width: 100%;
     background: #e0e0e0;
@@ -74,6 +118,28 @@
     border-radius: 4px;
     transition: width 0.5s ease-in-out;
     min-width: 0;
+    position: relative;
+}
+/* Animated diagonal stripes when processing */
+.ftd-progress-bar.processing::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image: linear-gradient(
+        45deg,
+        rgba(255,255,255,0.18) 25%,
+        transparent 25%,
+        transparent 50%,
+        rgba(255,255,255,0.18) 50%,
+        rgba(255,255,255,0.18) 75%,
+        transparent 75%
+    );
+    background-size: 24px 24px;
+    animation: ftd-stripes 1s linear infinite;
+}
+@keyframes ftd-stripes {
+    from { background-position: 0 0; }
+    to   { background-position: 24px 0; }
 }
 .ftd-progress-text {
     position: absolute;
@@ -87,6 +153,69 @@
     font-size: 12px;
     font-weight: 600;
     color: #333;
+    z-index: 1;
+}
+
+/* Meta row: rows count + ETA */
+.ftd-progress-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 8px;
+    font-size: 12px;
+    color: #5f6368;
+}
+.ftd-progress-meta strong { color: #202124; }
+
+/* Background notice */
+.ftd-background-notice {
+    display: none;
+    margin-top: 12px;
+    padding: 10px 14px;
+    background: #fef7e0;
+    border-left: 3px solid #f9ab00;
+    border-radius: 0;
+    font-size: 12px;
+    color: #5f4400;
+}
+.ftd-background-notice.visible { display: block; }
+
+/* Resume banner at top of page */
+.ftd-resume-banner {
+    background: #fff;
+    border-left: 4px solid #1a73e8;
+    border-radius: 0;
+    padding: 16px 20px;
+    margin: 15px 0;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+}
+.ftd-resume-content {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+}
+.ftd-resume-spinner {
+    width: 24px;
+    height: 24px;
+    border: 3px solid rgba(26, 115, 232, 0.2);
+    border-top-color: #1a73e8;
+    border-radius: 50%;
+    animation: ftd-spin 0.8s linear infinite;
+    flex-shrink: 0;
+}
+.ftd-resume-text {
+    flex: 1;
+}
+.ftd-resume-text strong {
+    display: block;
+    font-size: 14px;
+    color: #202124;
+    margin-bottom: 4px;
+}
+.ftd-resume-text p {
+    margin: 0;
+    font-size: 13px;
+    color: #5f6368;
 }
 .ftd-progress-stats {
     display: grid;
@@ -116,8 +245,18 @@
 .ftd-stat-value.errors  { color: #d93025; }
 
 /* History table */
+.ftd-history-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
+}
+.ftd-history-header h3 {
+    margin: 0;
+}
 .ftd-history-table {
-    margin-top: 20px;
+    margin-top: 0;
 }
 .ftd-status-badge {
     display: inline-block;

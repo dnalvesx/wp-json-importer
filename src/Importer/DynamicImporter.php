@@ -290,11 +290,7 @@ class DynamicImporter implements ImporterInterface
             return $this->resolver->resolve($fieldName, $rawValue, $postId);
         }
 
-        // Fallback: basic handling
-        if ($fieldName === 'item_relacionado') {
-            return Sanitizer::formatRelationships((string)$rawValue);
-        }
-
+        // Fallback: basic sanitization for fields not in the ACF schema
         return is_string($rawValue) ? sanitize_text_field($rawValue) : $rawValue;
     }
 

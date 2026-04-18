@@ -60,6 +60,32 @@ class FieldTypeResolver
     }
 
     /**
+     * Load schema from the ACF registration for a taxonomy
+     * (uses 'taxonomy' as the location filter instead of 'post_type').
+     */
+    public function loadFromAcfTaxonomy(string $taxonomy): void
+    {
+        if (!function_exists('acf_get_field_groups') || !function_exists('acf_get_fields')) {
+            return;
+        }
+
+        $groups = acf_get_field_groups(['taxonomy' => $taxonomy]);
+        foreach ($groups as $group) {
+            $fields = acf_get_fields($group['key']);
+            if (!is_array($fields)) {
+                continue;
+            }
+            foreach ($fields as $field) {
+                $name = $field['name'] ?? '';
+                if ($name === '') {
+                    continue;
+                }
+                $this->schema[$name] = $field;
+            }
+        }
+    }
+
+    /**
      * Return all registered field names.
      * Used by AjaxHandler to build the mapping allowlist.
      *
@@ -149,7 +175,7 @@ class FieldTypeResolver
             'taxonomy'             => $this->resolveTaxonomy($rawValue, $def),
             'image'                => $this->resolveImage($rawValue, $postId),
             'gallery'              => $this->resolveGallery($rawValue, $postId),
-            'relationship'         => $this->resolveRelationship($rawValue),
+            'relationship'         => $this->resolveRelationship($rawValue, $def),
             default                => is_string($rawValue) ? sanitize_text_field($rawValue) : $rawValue,
         };
     }
@@ -307,28 +333,57 @@ class FieldTypeResolver
 
     /**
      * Resolve relationship fields.
-     * Accepts an array or comma-separated list of codigo_ftd values.
-     * Always resolves to WordPress post IDs via WP_Query on the codigo_ftd meta key.
+     * Accepts an array or comma-separated list of lookup values.
+     *
+     * Each value is resolved via a meta_query against the configured
+     * lookup meta key (defaults to 'codigo_ftd'). This ensures that
+     * numeric strings like "9010302000434" are treated as external IDs
+     * to look up — NOT as WordPress post IDs.
+     *
+     * The target post type(s) and lookup meta key are read from the
+     * ACF field definition. Defaults: post_type=any, meta_key='codigo_ftd'.
      */
-    private function resolveRelationship(mixed $value): array
+    private function resolveRelationship(mixed $value, ?array $def = null): array
     {
         $items = $this->normalizeToArray($value);
         $ids   = [];
 
+        // Read target post type(s) and lookup key from the field definition.
+        $postTypes = $def['post_type'] ?? [];
+        if (empty($postTypes) || $postTypes === ['']) {
+            $postTypes = 'any';
+        }
+        $lookupKey = $def['ftd_lookup_meta_key'] ?? 'codigo_ftd';
+
         foreach ($items as $item) {
-            $item = trim($item);
+            $item = trim((string) $item);
             if ($item === '') {
                 continue;
             }
 
+            // Always look up by the configured meta key.
+            // Do NOT short-circuit on ctype_digit — external IDs like
+            // "9010302000434" are numeric but are NOT WordPress post IDs.
             $query = new \WP_Query([
-                'post_type'      => 'obra',
+                'post_type'      => $postTypes,
                 'post_status'    => 'any',
                 'posts_per_page' => 1,
                 'fields'         => 'ids',
+                'no_found_rows'  => true,
                 'meta_query'     => [
+                    'relation' => 'OR',
                     [
                         'key'     => 'codigo_ftd',
+                        'value'   => $item,
+                        'compare' => '=',
+                    ],
+                    [
+                        'key'     => '_ftd_external_id',
+                        'value'   => $item,
+                        'compare' => '=',
+                    ],
+                    [
+                        'key'     => $lookupKey,
                         'value'   => $item,
                         'compare' => '=',
                     ],

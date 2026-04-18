@@ -9,6 +9,12 @@ namespace Ftd\ImportadorObras\Queue;
  * Uses wp_options to store jobs — zero custom tables required.
  * Each job is stored as a separate option: ftd_import_job_{id}
  * A master index option (ftd_import_job_index) tracks all job IDs.
+ *
+ * Concurrency safety:
+ *   dequeue() uses an atomic compare-and-swap UPDATE to claim a job.
+ *   Two workers calling dequeue() simultaneously will never both claim
+ *   the same job — the SQL WHERE clause includes the serialized status,
+ *   so only the first UPDATE wins ($wpdb->rows_affected === 1).
  */
 class ImportQueue
 {
@@ -21,8 +27,10 @@ class ImportQueue
      */
     public function enqueue(ImportJob $job): ImportJob
     {
-        $job->status    = ImportJob::STATUS_PENDING;
-        $job->updatedAt = gmdate('Y-m-d\TH:i:s\Z');
+        $job->status       = ImportJob::STATUS_PENDING;
+        $job->retryCount   = 0;
+        $job->nextRunAfter = '';
+        $job->updatedAt    = gmdate('Y-m-d\TH:i:s\Z');
 
         update_option(self::JOB_PREFIX . $job->id, $job->toArray(), false);
         $this->addToIndex($job->id);
@@ -31,20 +39,58 @@ class ImportQueue
     }
 
     /**
-     * Get the next pending job from the queue and mark it as processing.
+     * Atomically claim the next eligible job and set it to processing.
+     *
+     * Uses a SQL-level compare-and-swap: the UPDATE only succeeds if
+     * the option value still matches the serialized pending state.
+     * If another worker claimed it first, the WHERE clause won't match
+     * and $wpdb->rows_affected will be 0 — we skip and try the next one.
+     *
+     * Respects backoff: jobs with nextRunAfter in the future are skipped.
      */
     public function dequeue(): ?ImportJob
     {
+        global $wpdb;
+
         $index = $this->getIndex();
 
         foreach ($index as $jobId) {
             $job = $this->getJob($jobId);
-            if ($job !== null && $job->status === ImportJob::STATUS_PENDING) {
-                $job->status    = ImportJob::STATUS_PROCESSING;
-                $job->updatedAt = gmdate('Y-m-d\TH:i:s\Z');
-                $this->saveJob($job);
+            if ($job === null) {
+                continue;
+            }
+
+            // Only claim pending jobs that are past their backoff window
+            if ($job->status !== ImportJob::STATUS_PENDING || !$job->canRunNow()) {
+                continue;
+            }
+
+            // Snapshot the current serialized value for CAS
+            $optionName   = self::JOB_PREFIX . $jobId;
+            $oldSerialized = maybe_serialize($job->toArray());
+
+            // Build the claimed version
+            $job->status    = ImportJob::STATUS_PROCESSING;
+            $job->updatedAt = gmdate('Y-m-d\TH:i:s\Z');
+            $newSerialized  = maybe_serialize($job->toArray());
+
+            // Atomic compare-and-swap: only succeeds if no one else changed the row
+            $affected = $wpdb->update(
+                $wpdb->options,
+                ['option_value' => $newSerialized],
+                [
+                    'option_name'  => $optionName,
+                    'option_value' => $oldSerialized,
+                ]
+            );
+
+            if ($affected === 1) {
+                // We claimed it — clear WordPress option cache for this key
+                wp_cache_delete($optionName, 'options');
                 return $job;
             }
+
+            // CAS failed → someone else got it, try the next job
         }
 
         return null;
@@ -76,35 +122,64 @@ class ImportQueue
      */
     public function completeJob(ImportJob $job): void
     {
-        $job->status = ImportJob::STATUS_COMPLETED;
+        $job->status       = ImportJob::STATUS_COMPLETED;
+        $job->nextRunAfter = '';
         $this->saveJob($job);
     }
 
     /**
-     * Mark a job as failed.
+     * Mark a job as failed WITH exponential backoff.
+     *
+     * If the job still has retries left, it applies backoff and sets
+     * status back to pending (it will auto-retry after the delay).
+     * If max retries exceeded, it stays as failed permanently.
      */
     public function failJob(ImportJob $job): void
     {
-        $job->status = ImportJob::STATUS_FAILED;
-        $this->saveJob($job);
+        if ($job->canRetry()) {
+            // Apply backoff and put back in the queue
+            $job->applyBackoff();
+            $job->status = ImportJob::STATUS_PENDING;
+            $this->saveJob($job);
+        } else {
+            // Exhausted all retries — permanently failed
+            $job->status = ImportJob::STATUS_FAILED;
+            $this->saveJob($job);
+        }
     }
 
     /**
-     * Reset a failed/completed job to pending for retry.
+     * Manual retry of a failed/completed job.
+     *
+     * @param string $jobId The job to retry
+     * @param string $mode  'resume' keeps progress, 'restart' resets counters
+     * @return ImportJob|null null if job not found or retries exhausted
      */
-    public function retryJob(string $jobId): ?ImportJob
+    public function retryJob(string $jobId, string $mode = 'resume'): ?ImportJob
     {
         $job = $this->getJob($jobId);
         if ($job === null) {
             return null;
         }
 
-        $job->status        = ImportJob::STATUS_PENDING;
-        $job->processedRows = 0;
-        $job->createdCount  = 0;
-        $job->updatedCount  = 0;
-        $job->errorCount    = 0;
-        $job->recentErrors  = [];
+        // Check retry limit (manual retries also count)
+        if (!$job->canRetry() && $job->status === ImportJob::STATUS_FAILED) {
+            // Allow one more manual attempt by resetting counter to MAX-1
+            // This gives the admin one last shot after exhausting auto-retries
+            $job->retryCount = ImportJob::MAX_RETRIES - 1;
+        }
+
+        if ($mode === 'restart') {
+            $job->processedRows = 0;
+            $job->createdCount  = 0;
+            $job->updatedCount  = 0;
+            $job->errorCount    = 0;
+            $job->retryCount    = 0; // full reset
+        }
+
+        $job->status       = ImportJob::STATUS_PENDING;
+        $job->nextRunAfter = ''; // run immediately on manual retry
+        $job->recentErrors = [];
         $this->saveJob($job);
 
         return $job;
@@ -118,9 +193,8 @@ class ImportQueue
     public function getHistory(int $limit = 20): array
     {
         $index = $this->getIndex();
-        $jobs = [];
+        $jobs  = [];
 
-        // Index is stored newest-first
         foreach (array_slice($index, 0, $limit) as $jobId) {
             $job = $this->getJob($jobId);
             if ($job !== null) {
@@ -132,7 +206,8 @@ class ImportQueue
     }
 
     /**
-     * Check if there are any pending or processing jobs.
+     * Check if there are any runnable pending or active jobs.
+     * Respects backoff: jobs waiting for their delay are NOT counted.
      */
     public function hasPendingWork(): bool
     {
@@ -140,7 +215,13 @@ class ImportQueue
 
         foreach ($index as $jobId) {
             $job = $this->getJob($jobId);
-            if ($job !== null && in_array($job->status, [ImportJob::STATUS_PENDING, ImportJob::STATUS_PROCESSING], true)) {
+            if ($job === null) {
+                continue;
+            }
+            if ($job->status === ImportJob::STATUS_PROCESSING) {
+                return true;
+            }
+            if ($job->status === ImportJob::STATUS_PENDING && $job->canRunNow()) {
                 return true;
             }
         }
@@ -168,11 +249,41 @@ class ImportQueue
         update_option(self::INDEX_OPTION, $index, false);
     }
 
+    /**
+     * Wipe all import history (active jobs preserved).
+     *
+     * @return array{deleted: int, preserved: int}
+     */
+    public function clearHistory(): array
+    {
+        $index     = $this->getIndex();
+        $deleted   = 0;
+        $preserved = 0;
+        $newIndex  = [];
+
+        foreach ($index as $jobId) {
+            $job = $this->getJob($jobId);
+            if ($job !== null && !$job->isFinished()) {
+                $newIndex[] = $jobId;
+                $preserved++;
+                continue;
+            }
+            delete_option(self::JOB_PREFIX . $jobId);
+            $deleted++;
+        }
+
+        if (empty($newIndex)) {
+            delete_option(self::INDEX_OPTION);
+        } else {
+            update_option(self::INDEX_OPTION, $newIndex, false);
+        }
+
+        return ['deleted' => $deleted, 'preserved' => $preserved];
+    }
+
     // ── Internal ──────────────────────────────────────────────
 
-    /**
-     * @return string[]
-     */
+    /** @return string[] */
     private function getIndex(): array
     {
         $index = get_option(self::INDEX_OPTION, []);
@@ -182,7 +293,6 @@ class ImportQueue
     private function addToIndex(string $jobId): void
     {
         $index = $this->getIndex();
-        // Prepend (newest first)
         array_unshift($index, $jobId);
         update_option(self::INDEX_OPTION, $index, false);
     }
